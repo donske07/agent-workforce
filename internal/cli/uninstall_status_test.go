@@ -9,11 +9,11 @@ func TestUninstallPreservesCustomAgentSource(t *testing.T) {
 	useTempHome(t)
 	config := filepath.Join(t.TempDir(), "forge")
 	customSource := customAgentPath("custom-reviewer")
-	installedProjection := filepath.Join(agentDir(config), "custom-reviewer.md")
+	installedProjection := filepath.Join(forgeTarget(config).agentsDir(), "custom-reviewer.md")
 	writeTestFile(t, customSource, "custom source")
 	writeTestFile(t, installedProjection, "installed projection")
 	manifest := &Manifest{
-		Agents: []ManifestRecord{{ID: "custom-reviewer", Path: customSource, Source: "custom"}, {ID: "backend-programmer", Path: filepath.Join(agentDir(config), "backend-programmer.md"), Source: "bundled"}},
+		Agents: []ManifestRecord{{ID: "custom-reviewer", Path: customSource, Source: "custom"}, {ID: "backend-programmer", Path: filepath.Join(forgeTarget(config).agentsDir(), "backend-programmer.md"), Source: "bundled"}},
 	}
 	writeTestFile(t, manifest.Agents[1].Path, "bundled projection")
 	if err := saveManifest(manifest); err != nil {
@@ -54,7 +54,7 @@ func TestUninstallReturnsError_whenJSONReportContainsRemovalFailures(t *testing.
 	// Given
 	useTempHome(t)
 	config := filepath.Join(t.TempDir(), "forge")
-	nonEmptyDir := filepath.Join(agentDir(config), "backend-programmer.md")
+	nonEmptyDir := filepath.Join(forgeTarget(config).agentsDir(), "backend-programmer.md")
 	writeTestFile(t, filepath.Join(nonEmptyDir, "child"), "keep me")
 	if err := saveManifest(&Manifest{Agents: []ManifestRecord{{ID: "backend-programmer", Path: nonEmptyDir, Source: "bundled"}}}); err != nil {
 		t.Fatal(err)

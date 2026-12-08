@@ -1,36 +1,49 @@
 package cli
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/assets"
 	"github.com/donske07/agent-workforce/internal/product"
 )
 
-func installAssets(opts CommonOptions) (*Manifest, error) {
-	config := forgeConfigDir(opts.ForgeConfig)
-	agentsDir := agentDir(config)
-	skillsDir := skillDir(config)
-	cleanup, err := cleanupLegacy(agentsDir, skillsDir, opts.DryRun)
+const (
+	bundledAgentSourceDir = "files/source/agents"
+	bundledSkillSourceDir = "files/source/skills"
+)
+
+func installAssets(t installTarget, opts CommonOptions) (*Manifest, error) {
+	if existing, err := loadManifest(); err == nil {
+		if installed := manifestRuntime(existing); installed != t.rt.Name() {
+			return nil, fmt.Errorf("Agent Workforce is installed for %s; run 'agent-workforce uninstall' before installing for %s", installed, t.rt.Name())
+		}
+	}
+	cleanup, err := cleanupLegacy(t, opts.DryRun)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := syncAgentFiles(config, opts.DryRun); err != nil {
+	guard := guardFor(t)
+	if _, err := syncAgentFiles(t, opts.DryRun, guard); err != nil {
 		return nil, err
 	}
 	if !opts.DryRun {
-		if err := installSkills(skillsDir); err != nil {
+		if err := installSkills(t, guard); err != nil {
 			return nil, err
 		}
 	}
-	manifest := &Manifest{SchemaVersion: 1, Package: PackageName, Version: product.Version, InstalledAt: now(), UpdatedAt: now(), LegacyCleanup: cleanup}
-	manifest.Forge = map[string]any{"configDir": config, "agentsDir": agentsDir, "skillsDir": skillsDir}
+	manifest := &Manifest{SchemaVersion: 1, Package: PackageName, Version: product.Version, InstalledAt: now(), UpdatedAt: now(), Runtime: t.rt.Name(), LegacyCleanup: cleanup}
+	manifest.Paths = map[string]any{"configDir": t.config, "agentsDir": t.agentsDir(), "skillsDir": t.skillsDir(), "disabledAgentsDir": t.disabledDir()}
+	if t.rt.Name() == agentruntime.ForgeName {
+		manifest.Forge = map[string]any{"configDir": t.config, "agentsDir": t.agentsDir(), "skillsDir": t.skillsDir()}
+	}
 	manifest.MCP = map[string]any{"serverNamePrefix": product.MCPCommand, "serverCount": len(product.SpecialistAgents()), "configWritten": false, "command": MCPCommand}
-	agents, err := inventory(config)
+	agents, err := inventory(t)
 	if err != nil {
 		return nil, err
 	}
@@ -38,19 +51,19 @@ func installAssets(opts CommonOptions) (*Manifest, error) {
 		active := a.Active
 		manifestPath := a.Path
 		if a.Source == "custom" {
-			manifestPath = filepath.Join(agentsDir, a.ID+".md")
+			manifestPath = t.activeAgentPath(a.ID)
 			if !a.Active {
-				manifestPath = filepath.Join(disabledAgentDir(agentsDir), a.ID+".md")
+				manifestPath = t.disabledAgentPath(a.ID)
 			}
 		}
 		sha, err := fileSHA(manifestPath)
-		if err != nil {
+		if err != nil && !(opts.DryRun && os.IsNotExist(err)) {
 			return nil, err
 		}
 		manifest.Agents = append(manifest.Agents, ManifestRecord{ID: a.ID, Path: manifestPath, Source: a.Source, Active: &active, SHA256: sha})
 	}
 	for _, skill := range bundledSkills {
-		p := filepath.Join(skillsDir, skill, "SKILL.md")
+		p := filepath.Join(t.skillsDir(), skill, "SKILL.md")
 		sha := ""
 		if !opts.DryRun {
 			var err error
@@ -65,7 +78,7 @@ func installAssets(opts CommonOptions) (*Manifest, error) {
 		return manifest, nil
 	}
 	if !opts.SkipMCPImport {
-		mcpConfigPath, err := writeMCPConfig(opts)
+		mcpConfigPath, err := writeMCPConfig(t, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -78,28 +91,67 @@ func installAssets(opts CommonOptions) (*Manifest, error) {
 	return manifest, nil
 }
 
-func syncAgents(config string, dryRun bool) ([]map[string]any, error) {
-	agentsDir := agentDir(config)
-	cleanup, err := cleanupLegacy(agentsDir, skillDir(config), dryRun)
+func syncAgents(t installTarget, dryRun bool) ([]map[string]any, error) {
+	cleanup, err := cleanupLegacy(t, dryRun)
 	if err != nil {
 		return cleanup, err
 	}
-	actions, err := syncAgentFiles(config, dryRun)
+	actions, err := syncAgentFiles(t, dryRun, guardFor(t))
+	if err == nil && !dryRun {
+		err = recordSyncedAgents(t, actions)
+	}
 	return append(cleanup, actions...), err
 }
 
-func syncAgentFiles(config string, dryRun bool) ([]map[string]any, error) {
-	agentsDir := agentDir(config)
-	disabledDir := disabledAgentDir(agentsDir)
+// recordSyncedAgents updates the install manifest with the agent files a sync
+// wrote, so files written after install (custom agents, reactivated agents)
+// are owned: later syncs may replace them and uninstall removes them.
+func recordSyncedAgents(t installTarget, actions []map[string]any) error {
+	manifest, err := loadManifest()
+	if err != nil || manifestRuntime(manifest) != t.rt.Name() {
+		return nil
+	}
+	index := map[string]int{}
+	for i, record := range manifest.Agents {
+		index[record.ID] = i
+	}
+	for _, action := range actions {
+		id, _ := action["id"].(string)
+		path, _ := action["path"].(string)
+		active, _ := action["active"].(bool)
+		if id == "" || path == "" {
+			continue
+		}
+		sha, err := fileSHA(path)
+		if err != nil {
+			return err
+		}
+		source := "custom"
+		if isBundled(id) {
+			source = "bundled"
+		}
+		record := ManifestRecord{ID: id, Path: path, SHA256: sha, Source: source, Active: &active}
+		if i, ok := index[id]; ok {
+			manifest.Agents[i] = record
+		} else {
+			index[id] = len(manifest.Agents)
+			manifest.Agents = append(manifest.Agents, record)
+		}
+	}
+	manifest.UpdatedAt = now()
+	return saveManifest(manifest)
+}
+
+func syncAgentFiles(t installTarget, dryRun bool, guard writeGuard) ([]map[string]any, error) {
 	state, err := loadAgentState()
 	if err != nil {
 		return nil, err
 	}
 	if !dryRun {
-		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		if err := os.MkdirAll(t.agentsDir(), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.MkdirAll(disabledDir, 0o755); err != nil {
+		if err := os.MkdirAll(t.disabledDir(), 0o755); err != nil {
 			return nil, err
 		}
 	}
@@ -110,13 +162,11 @@ func syncAgentFiles(config string, dryRun bool) ([]map[string]any, error) {
 		if !ok {
 			active = true
 		}
-		content, err := bundledAgentContent(id)
+		content, err := bundledAgentContent(t, id)
 		if err != nil {
 			return actions, err
 		}
-		target := filepath.Join(agentsDir, id+".md")
-		disabled := filepath.Join(disabledDir, id+".md")
-		action, err := syncOne(id, content, target, disabled, active, dryRun)
+		action, err := syncOne(id, content, t.activeAgentPath(id), t.disabledAgentPath(id), active, dryRun, guard)
 		if err != nil {
 			return actions, err
 		}
@@ -136,13 +186,15 @@ func syncAgentFiles(config string, dryRun bool) ([]map[string]any, error) {
 		if !ok {
 			active = true
 		}
-		content, err := os.ReadFile(path)
+		source, err := os.ReadFile(path)
 		if err != nil {
 			return actions, err
 		}
-		target := filepath.Join(agentsDir, id+".md")
-		disabled := filepath.Join(disabledDir, id+".md")
-		action, err := syncOne(id, content, target, disabled, active, dryRun)
+		content, err := agentruntime.RenderCustomAgent(t.rt, source)
+		if err != nil {
+			return actions, fmt.Errorf("custom agent %s: %w", path, err)
+		}
+		action, err := syncOne(id, content, t.activeAgentPath(id), t.disabledAgentPath(id), active, dryRun, guard)
 		if err != nil {
 			return actions, err
 		}
@@ -151,8 +203,13 @@ func syncAgentFiles(config string, dryRun bool) ([]map[string]any, error) {
 	return actions, nil
 }
 
-func syncOne(id string, content []byte, activePath, disabledPath string, active, dryRun bool) (map[string]any, error) {
+func syncOne(id string, content []byte, activePath, disabledPath string, active, dryRun bool, guard writeGuard) (map[string]any, error) {
 	action := map[string]any{"id": id, "active": active}
+	// Both writing and removing the active file touch the runtime's config
+	// directory, which may hold the user's own files.
+	if err := guard.check(activePath, content); err != nil {
+		return action, err
+	}
 	if active {
 		action["path"] = activePath
 		if !dryRun {
@@ -183,13 +240,16 @@ func syncOne(id string, content []byte, activePath, disabledPath string, active,
 	return action, nil
 }
 
-func installSkills(skillsDir string) error {
+func installSkills(t installTarget, guard writeGuard) error {
 	for _, skill := range bundledSkills {
-		content, err := fs.ReadFile(assets.Files, "files/forge/skills/"+skill+"/SKILL.md")
+		content, err := bundledSkillContent(t, skill)
 		if err != nil {
 			return err
 		}
-		path := filepath.Join(skillsDir, skill, "SKILL.md")
+		path := filepath.Join(t.skillsDir(), skill, "SKILL.md")
+		if err := guard.check(path, content); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
@@ -200,7 +260,15 @@ func installSkills(skillsDir string) error {
 	return nil
 }
 
-func inventory(config string) ([]AgentInfo, error) {
+func bundledSkillContent(t installTarget, skill string) ([]byte, error) {
+	source, err := fs.ReadFile(assets.Files, bundledSkillSourceDir+"/"+skill+"/SKILL.md")
+	if err != nil {
+		return nil, err
+	}
+	return agentruntime.ExpandTemplate(t.rt, skill, source)
+}
+
+func inventory(t installTarget) ([]AgentInfo, error) {
 	state, err := loadAgentState()
 	if err != nil {
 		return nil, err
@@ -211,7 +279,7 @@ func inventory(config string) ([]AgentInfo, error) {
 		if !ok {
 			active = true
 		}
-		path := bundledAgentPath(config, id, active)
+		path := bundledAgentPath(t, id, active)
 		title := titleFromID(id)
 		if agent, ok := product.AgentByID(id); ok {
 			title = agent.Title
@@ -247,20 +315,28 @@ func agentTitle(path, id string) string {
 	return titleFromID(id)
 }
 
-func bundledAgentContent(id string) ([]byte, error) {
+// bundledAgentContent renders a bundled agent for the target runtime, using the
+// user's override in ~/.agent-workforce/custom/agents when there is one.
+func bundledAgentContent(t installTarget, id string) ([]byte, error) {
 	path := customAgentPath(id)
-	if _, err := os.Stat(path); err == nil {
-		return os.ReadFile(path)
+	if data, err := os.ReadFile(path); err == nil {
+		return agentruntime.RenderCustomAgent(t.rt, data)
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	return fs.ReadFile(assets.Files, "files/forge/agents/"+id+".md")
+	source, err := fs.ReadFile(assets.Files, bundledAgentAssetPath(id))
+	if err != nil {
+		return nil, err
+	}
+	return agentruntime.RenderBundledAgent(t.rt, id, source)
 }
 
-func bundledAgentPath(config, id string, active bool) string {
-	installedPath := filepath.Join(agentDir(config), id+".md")
+func bundledAgentAssetPath(id string) string { return bundledAgentSourceDir + "/" + id + ".md" }
+
+func bundledAgentPath(t installTarget, id string, active bool) string {
+	installedPath := t.activeAgentPath(id)
 	if !active {
-		installedPath = filepath.Join(disabledAgentDir(agentDir(config)), id+".md")
+		installedPath = t.disabledAgentPath(id)
 	}
 	if _, err := os.Stat(installedPath); err == nil {
 		return installedPath
@@ -268,7 +344,7 @@ func bundledAgentPath(config, id string, active bool) string {
 	if overridePath := customAgentPath(id); exists(overridePath) {
 		return overridePath
 	}
-	return "files/forge/agents/" + id + ".md"
+	return bundledAgentAssetPath(id)
 }
 
 func agentExists(agents []AgentInfo, id string) bool {
@@ -280,10 +356,17 @@ func agentExists(agents []AgentInfo, id string) bool {
 	return false
 }
 
-func cleanupLegacy(agentsDir, skillsDir string, dryRun bool) ([]map[string]any, error) {
+// cleanupLegacy removes agents and skills from releases before the
+// coordinator/programmer split. Those only ever existed in Forge config
+// directories; for other runtimes the names could belong to the user's own
+// agents, so nothing is removed.
+func cleanupLegacy(t installTarget, dryRun bool) ([]map[string]any, error) {
 	actions := []map[string]any{}
+	if !t.rt.SupportsLegacyCleanup() {
+		return actions, nil
+	}
 	for _, id := range legacyAgents {
-		for _, p := range []string{filepath.Join(agentsDir, id+".md"), filepath.Join(disabledAgentDir(agentsDir), id+".md"), customAgentPath(id)} {
+		for _, p := range []string{t.activeAgentPath(id), t.disabledAgentPath(id), customAgentPath(id)} {
 			if _, err := os.Stat(p); err == nil {
 				actions = append(actions, map[string]any{"remove": p})
 				if !dryRun {
@@ -297,7 +380,7 @@ func cleanupLegacy(agentsDir, skillsDir string, dryRun bool) ([]map[string]any, 
 		}
 	}
 	for _, skill := range legacySkills {
-		p := filepath.Join(skillsDir, skill)
+		p := filepath.Join(t.skillsDir(), skill)
 		if _, err := os.Stat(p); err == nil {
 			actions = append(actions, map[string]any{"remove": p})
 			if !dryRun {

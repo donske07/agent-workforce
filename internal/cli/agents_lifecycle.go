@@ -19,8 +19,11 @@ func agentsActivateCommand(opts *CommonOptions, activate bool) *cobra.Command {
 	}
 	cmd := &cobra.Command{Use: verb + " <agent-id>", Short: titleFromID(verb) + " an agent.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id := args[0]
-		config := forgeConfigDir(opts.ForgeConfig)
-		inv, err := inventory(config)
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		inv, err := inventory(t)
 		if err != nil {
 			return err
 		}
@@ -35,7 +38,7 @@ func agentsActivateCommand(opts *CommonOptions, activate bool) *cobra.Command {
 		if err := saveAgentState(state); err != nil {
 			return err
 		}
-		_, err = syncAgents(config, false)
+		_, err = syncAgents(t, false)
 		if err != nil {
 			return err
 		}
@@ -67,9 +70,18 @@ func agentsDeleteCommand(opts *CommonOptions) *cobra.Command {
 				return nil
 			}
 		}
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		if t.rt.SharedConfigDir() && !exists(customAgentPath(id)) {
+			// The runtime's agents directory also holds the user's own agents;
+			// only delete agents Agent Workforce manages.
+			return fmt.Errorf("%s is not an Agent Workforce custom agent", id)
+		}
 		removed := []string{}
 		errs := []string{}
-		paths := []string{customAgentPath(id), filepath.Join(agentDir(forgeConfigDir(opts.ForgeConfig)), id+".md"), filepath.Join(disabledAgentDir(agentDir(forgeConfigDir(opts.ForgeConfig))), id+".md")}
+		paths := []string{customAgentPath(id), t.activeAgentPath(id), t.disabledAgentPath(id)}
 		removePaths(paths, &removed, &errs)
 		if len(errs) > 0 {
 			if opts.JSON {
@@ -99,12 +111,16 @@ func agentsDeleteCommand(opts *CommonOptions) *cobra.Command {
 }
 
 func agentsAddCommand(opts *CommonOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "add <agent-id>", Short: "Create a new custom agent using the ForgeCode-configured editor.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "add <agent-id>", Short: "Create a new custom agent in your editor (Forge's configured editor, or $VISUAL/$EDITOR).", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id := args[0]
 		if !agentIDPattern.MatchString(id) {
 			return fmt.Errorf("invalid agent id: %s", id)
 		}
-		editor, err := resolveForgeEditor(forgeConfigDir(opts.ForgeConfig))
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		editor, err := resolveEditor(t)
 		if err != nil {
 			return err
 		}
@@ -113,7 +129,7 @@ func agentsAddCommand(opts *CommonOptions) *cobra.Command {
 			return err
 		}
 		if _, err := os.Stat(path); os.IsNotExist(err) {
-			content := fmt.Sprintf("---\nid: %s\ntitle: %s\ndescription: Custom workforce agent for targeted project assistance.\ntools:\n  - read\n  - fs_search\n  - sem_search\n---\n\n# %s\n\nYou are a custom Agent Workforce specialist. Help with targeted project analysis and implementation tasks within the scope the user provides. Verify codebase facts before making claims, keep responses concise, and summarize changed files and validation when work is completed.\n", id, titleFromID(id), titleFromID(id))
+			content := fmt.Sprintf("---\nid: %s\ntitle: %s\ndescription: Custom workforce agent for targeted project assistance.\ntools:\n  - read\n  - search\n  - semantic_search\n---\n\n# %s\n\nYou are a custom Agent Workforce specialist. Help with targeted project analysis and implementation tasks within the scope the user provides. Verify codebase facts before making claims, keep responses concise, and summarize changed files and validation when work is completed.\n", id, titleFromID(id), titleFromID(id))
 			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 				return err
 			}
@@ -124,7 +140,7 @@ func agentsAddCommand(opts *CommonOptions) *cobra.Command {
 		if errs := validateAgentFile(id, path); len(errs) > 0 {
 			return errors.New(strings.Join(errs, "\n"))
 		}
-		_, err = syncAgents(forgeConfigDir(opts.ForgeConfig), false)
+		_, err = syncAgents(t, false)
 		if err != nil {
 			return err
 		}
@@ -136,11 +152,14 @@ func agentsAddCommand(opts *CommonOptions) *cobra.Command {
 
 func agentsEditCommand(opts *CommonOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "edit [agent-id]", Short: "Open interactive single-select editor screen or edit one agent directly.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		config := forgeConfigDir(opts.ForgeConfig)
-		if len(args) == 1 {
-			return editAgent(config, args[0])
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
 		}
-		agents, err := inventory(config)
+		if len(args) == 1 {
+			return editAgent(t, args[0])
+		}
+		agents, err := inventory(t)
 		if err != nil {
 			return err
 		}
@@ -151,15 +170,18 @@ func agentsEditCommand(opts *CommonOptions) *cobra.Command {
 		if !ok {
 			return nil
 		}
-		return editAgent(config, selected)
+		return editAgent(t, selected)
 	}}
 	return cmd
 }
 
 func agentsManageCommand(opts *CommonOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "manage", Short: "Open interactive activation manager.", RunE: func(cmd *cobra.Command, args []string) error {
-		config := forgeConfigDir(opts.ForgeConfig)
-		agents, err := inventory(config)
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		agents, err := inventory(t)
 		if err != nil {
 			return err
 		}
@@ -173,7 +195,7 @@ func agentsManageCommand(opts *CommonOptions) *cobra.Command {
 		if err := saveAgentState(staged); err != nil {
 			return err
 		}
-		_, err = syncAgents(config, false)
+		_, err = syncAgents(t, false)
 		return err
 	}}
 	return cmd

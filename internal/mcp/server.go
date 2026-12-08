@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/product"
 	"github.com/spf13/cobra"
 )
@@ -34,39 +35,39 @@ type callParams struct {
 }
 
 const (
-	mcpChildDispatchEnv     = "AGENT_WORKFORCE_MCP_CHILD"
-	finalAnswerStartMarker  = "AGENT_WORKFORCE_FINAL_START"
-	finalAnswerEndMarker    = "AGENT_WORKFORCE_FINAL_END"
-	maxFailureOutputChars   = 2000
-	maxForgeOutputChunkSize = 8000
-	maxStdioMessageBytes    = 4 << 20
+	mcpChildDispatchEnv    = "AGENT_WORKFORCE_MCP_CHILD"
+	finalAnswerStartMarker = agentruntime.FinalAnswerStartMarker
+	finalAnswerEndMarker   = agentruntime.FinalAnswerEndMarker
+	maxFailureOutputChars  = 2000
+	maxStdioMessageBytes   = 4 << 20
 )
 
+// Office event types. The "forge_" prefix predates runtime adapters; it is
+// kept for every runtime because the Office frontend and its /forge-event
+// endpoint use it.
 const (
-	forgeRunStartedEvent  = "forge_run_started"
-	forgeOutputEvent      = "forge_output"
-	forgeProgressEvent    = "forge_progress"
-	forgeRunFinishedEvent = "forge_run_finished"
+	runStartedEvent  = "forge_run_started"
+	outputEvent      = "forge_output"
+	progressEvent    = "forge_progress"
+	runFinishedEvent = "forge_run_finished"
 )
 
 var (
-	ansiCSIRegexp                = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
-	ansiOSCRegexp                = regexp.MustCompile("\x1b\\][^\x07]*(\x07|\x1b\\\\)")
-	forgeRunSerial               uint64
-	forgeLifecycleLineRegexp     = regexp.MustCompile(`^● \[[0-9]{2}:[0-9]{2}:[0-9]{2}\] (Initialize|Finished)\b`)
-	forgeProgressInterruptRegexp = regexp.MustCompile(`^\S+\s+.+?\s+[0-9]+(?::[0-9]+)?[smh]?\s+· Ctrl\+C to interrupt$`)
-	tokenEstimateRegexp          = regexp.MustCompile(`[[:alnum:]_]+|[^[:space:]]`)
+	runSerial           uint64
+	tokenEstimateRegexp = regexp.MustCompile(`[[:alnum:]_]+|[^[:space:]]`)
 )
 
 type officeNotifier func(agentID, state, title, officeURL string) bool
 
 type officeEventPoster func(event map[string]any, officeURL string) bool
 
-type forgeOutputHandler func(stream, chunk string)
+type outputHandler func(stream, chunk string)
 
-type forgeRunner func(agent product.Agent, prompt string, onOutput forgeOutputHandler) forgeResult
+// specialistRunner runs one specialist with the runtime's CLI and returns its
+// raw output. Tests replace it with fakes.
+type specialistRunner func(rt agentruntime.Runtime, agent product.Agent, prompt string, onOutput outputHandler) runResult
 
-type forgeResult struct {
+type runResult struct {
 	Output   string
 	Stderr   string
 	ExitCode int
@@ -76,16 +77,18 @@ type forgeResult struct {
 type serverState struct {
 	notifyOffice    officeNotifier
 	postOfficeEvent officeEventPoster
-	runForge        forgeRunner
+	runSpecialist   specialistRunner
 	idleDelay       time.Duration
 	agent           *product.Agent
+	// runtime overrides AGENT_WORKFORCE_RUNTIME; nil means read the env.
+	runtime agentruntime.Runtime
 }
 
 func newServerState(agent *product.Agent) *serverState {
 	return &serverState{
 		notifyOffice:    NotifyOffice,
 		postOfficeEvent: PostOfficeEvent,
-		runForge:        defaultForgeRunner,
+		runSpecialist:   defaultRunner,
 		idleDelay:       product.AgentIdleDelay,
 		agent:           agent,
 	}
@@ -130,7 +133,7 @@ func (s *serverState) notify(agentID, state, title, officeURL string) bool {
 	return notify(agentID, state, title, officeURL)
 }
 
-func (s *serverState) postForgeEvent(event map[string]any, officeURL string) bool {
+func (s *serverState) postRunEvent(event map[string]any, officeURL string) bool {
 	post := s.postOfficeEvent
 	if post == nil {
 		post = PostOfficeEvent
@@ -138,12 +141,19 @@ func (s *serverState) postForgeEvent(event map[string]any, officeURL string) boo
 	return post(event, officeURL)
 }
 
-func (s *serverState) run(agent product.Agent, prompt string, onOutput forgeOutputHandler) forgeResult {
-	run := s.runForge
+func (s *serverState) run(rt agentruntime.Runtime, agent product.Agent, prompt string, onOutput outputHandler) runResult {
+	run := s.runSpecialist
 	if run == nil {
-		run = defaultForgeRunner
+		run = defaultRunner
 	}
-	return run(agent, prompt, onOutput)
+	return run(rt, agent, prompt, onOutput)
+}
+
+func (s *serverState) currentRuntime() (agentruntime.Runtime, error) {
+	if s.runtime != nil {
+		return s.runtime, nil
+	}
+	return agentruntime.FromEnv()
 }
 
 func (s *serverState) notifyIdleAfterDelay(agentID, title, officeURL string) bool {
@@ -153,12 +163,12 @@ func (s *serverState) notifyIdleAfterDelay(agentID, title, officeURL string) boo
 	return s.notify(agentID, product.OfficeStateIdle, title, officeURL)
 }
 
-func defaultForgeRunner(agent product.Agent, prompt string, onOutput forgeOutputHandler) forgeResult {
-	forgeBin, err := resolveForgeBin()
+func defaultRunner(rt agentruntime.Runtime, agent product.Agent, prompt string, onOutput outputHandler) runResult {
+	bin, err := agentruntime.ResolveSpecialistBin(rt)
 	if err != nil {
-		return forgeResult{ExitCode: -1, Err: err}
+		return runResult{ExitCode: -1, Err: fmt.Errorf("resolve %s binary: %w", rt.Name(), err)}
 	}
-	cmd := exec.Command(forgeBin, "--agent", agent.ID, "-p", prompt)
+	cmd := exec.Command(bin, rt.SpecialistArgs(agent.ID, prompt)...)
 	env := os.Environ()
 	env = withEnv(env, mcpChildDispatchEnv, "1")
 	env = withEnv(env, "NO_COLOR", "1")
@@ -168,22 +178,22 @@ func defaultForgeRunner(agent product.Agent, prompt string, onOutput forgeOutput
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return forgeResult{ExitCode: -1, Err: err}
+		return runResult{ExitCode: -1, Err: err}
 	}
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
-		return forgeResult{ExitCode: -1, Err: err}
+		return runResult{ExitCode: -1, Err: err}
 	}
 
 	if err := cmd.Start(); err != nil {
-		return forgeResult{ExitCode: -1, Err: err}
+		return runResult{ExitCode: -1, Err: err}
 	}
 
 	var stdout, stderr bytes.Buffer
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go captureForgeStream(stdoutPipe, &stdout, "stdout", onOutput, &wg)
-	go captureForgeStream(stderrPipe, &stderr, "stderr", onOutput, &wg)
+	go captureStream(stdoutPipe, &stdout, "stdout", onOutput, &wg)
+	go captureStream(stderrPipe, &stderr, "stderr", onOutput, &wg)
 	wg.Wait()
 
 	err = cmd.Wait()
@@ -195,10 +205,10 @@ func defaultForgeRunner(agent product.Agent, prompt string, onOutput forgeOutput
 			exitCode = exitErr.ExitCode()
 		}
 	}
-	return forgeResult{Output: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, Err: err}
+	return runResult{Output: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, Err: err}
 }
 
-func captureForgeStream(reader io.Reader, buffer *bytes.Buffer, stream string, onOutput forgeOutputHandler, wg *sync.WaitGroup) {
+func captureStream(reader io.Reader, buffer *bytes.Buffer, stream string, onOutput outputHandler, wg *sync.WaitGroup) {
 	defer wg.Done()
 	chunk := make([]byte, 4096)
 	for {
@@ -216,16 +226,6 @@ func captureForgeStream(reader io.Reader, buffer *bytes.Buffer, stream string, o
 	}
 }
 
-func resolveForgeBin() (string, error) {
-	if value := os.Getenv("AGENT_WORKFORCE_FORGE_BIN"); value != "" {
-		return value, nil
-	}
-	if value := os.Getenv("FORGE_BIN"); value != "" {
-		return value, nil
-	}
-	return exec.LookPath("forge")
-}
-
 func withEnv(env []string, key, value string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(env)+1)
@@ -237,7 +237,7 @@ func withEnv(env []string, key, value string) []string {
 	return append(out, prefix+value)
 }
 
-func buildForgePrompt(task, context, expectedOutput string) string {
+func buildSpecialistPrompt(task, context, expectedOutput string) string {
 	var prompt strings.Builder
 	prompt.WriteString("Task:\n")
 	prompt.WriteString(task)
@@ -324,12 +324,16 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 	if os.Getenv(mcpChildDispatchEnv) == "1" {
 		return specialistFailureResult(agent, task, "refusing nested Agent Workforce MCP specialist dispatch", "Complete the current specialist task directly instead of delegating to another Agent Workforce MCP specialist.")
 	}
-	prompt := buildForgePrompt(task, context, expectedOutput)
+	rt, err := s.currentRuntime()
+	if err != nil {
+		return specialistFailureResult(agent, task, err.Error(), "Set "+agentruntime.EnvRuntime+" in the generated MCP config to a supported runtime and retry.")
+	}
+	prompt := buildSpecialistPrompt(task, context, expectedOutput)
 	officeURL := os.Getenv("AGENT_WORKFORCE_OFFICE_URL")
 	notified := s.notify(agent.ID, product.OfficeStateThinking, agent.Title, officeURL)
-	runID := newForgeRunID(agent.ID)
-	s.postForgeEvent(map[string]any{
-		"type":      forgeRunStartedEvent,
+	runID := newRunID(agent.ID)
+	s.postRunEvent(map[string]any{
+		"type":      runStartedEvent,
 		"run_id":    runID,
 		"agent_id":  agent.ID,
 		"title":     agent.Title,
@@ -337,19 +341,21 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 		"prompt":    prompt,
 		"sequence":  0,
 		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-		"command":   fmt.Sprintf("forge --agent %s -p %s", agent.ID, strconv.Quote(prompt)),
+		"command":   agentruntime.SpecialistDisplayCommand(rt, agent.ID, prompt),
+		"runtime":   rt.Name(),
 	}, officeURL)
+	parser := rt.NewOutputParser()
 	var sequence int64
 	var progressMu sync.Mutex
 	lastProgressMessage := ""
 	runStartedAt := time.Now()
-	result := s.run(agent, prompt, func(stream, chunk string) {
-		for _, event := range classifyForgeStreamEvents(chunk, maxForgeOutputChunkSize) {
+	result := s.run(rt, agent, prompt, func(stream, chunk string) {
+		for _, event := range parser.Feed(stream, chunk) {
 			if event.Text == "" {
 				continue
 			}
 			seq := atomic.AddInt64(&sequence, 1)
-			if event.Kind == forgeStreamEventProgress {
+			if event.Kind == agentruntime.EventProgress {
 				progressMu.Lock()
 				isDuplicateProgress := event.Text == lastProgressMessage
 				if !isDuplicateProgress {
@@ -359,8 +365,8 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 				if isDuplicateProgress {
 					continue
 				}
-				s.postForgeEvent(map[string]any{
-					"type":      forgeProgressEvent,
+				s.postRunEvent(map[string]any{
+					"type":      progressEvent,
 					"run_id":    runID,
 					"agent_id":  agent.ID,
 					"title":     agent.Title,
@@ -370,8 +376,8 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 				}, officeURL)
 				continue
 			}
-			s.postForgeEvent(map[string]any{
-				"type":      forgeOutputEvent,
+			s.postRunEvent(map[string]any{
+				"type":      outputEvent,
 				"run_id":    runID,
 				"agent_id":  agent.ID,
 				"title":     agent.Title,
@@ -383,12 +389,14 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 		}
 	})
 	runElapsed := time.Since(runStartedAt)
-	success := result.Err == nil && result.ExitCode == 0
-	cleanedOutput := cleanForgeText(result.Output)
-	cleanedStderr := cleanForgeText(result.Stderr)
-	tokenUsage := estimateForgeTokenUsage(prompt, cleanedOutput, cleanedStderr)
-	s.postForgeEvent(map[string]any{
-		"type":        forgeRunFinishedEvent,
+	outcome := parser.Finish(result.Output, result.Stderr)
+	success := result.Err == nil && result.ExitCode == 0 && !outcome.Failed
+	tokenUsage := outcome.Usage
+	if tokenUsage == nil {
+		tokenUsage = estimateTokenUsage(prompt, outcome.Transcript, outcome.Stderr)
+	}
+	s.postRunEvent(map[string]any{
+		"type":        runFinishedEvent,
 		"run_id":      runID,
 		"agent_id":    agent.ID,
 		"title":       agent.Title,
@@ -403,15 +411,15 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 	if notified {
 		s.notifyIdleAfterDelay(agent.ID, agent.Title, officeURL)
 	}
-	output := extractFinalAnswer(cleanedOutput)
+	output := extractFinalAnswer(outcome.Transcript)
 	if success {
 		return specialistSuccessResult(output)
 	}
-	return specialistFailureResult(agent, task, forgeFailureSummary(result, output, cleanedStderr), "Review the specialist diagnostic, address the failure, and retry the task.")
+	return specialistFailureResult(agent, task, failureSummary(result, outcome, output), "Review the specialist diagnostic, address the failure, and retry the task.")
 }
 
-func newForgeRunID(agentID string) string {
-	serial := atomic.AddUint64(&forgeRunSerial, 1)
+func newRunID(agentID string) string {
+	serial := atomic.AddUint64(&runSerial, 1)
 	cleanAgentID := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
 			return r
@@ -419,110 +427,6 @@ func newForgeRunID(agentID string) string {
 		return '-'
 	}, strings.ToLower(agentID))
 	return fmt.Sprintf("%s-%d-%d", cleanAgentID, time.Now().UTC().UnixNano(), serial)
-}
-
-type forgeStreamEventKind string
-
-const (
-	forgeStreamEventOutput   forgeStreamEventKind = "output"
-	forgeStreamEventProgress forgeStreamEventKind = "progress"
-)
-
-type forgeStreamEvent struct {
-	Kind forgeStreamEventKind
-	Text string
-}
-
-func classifyForgeStreamEvents(value string, chunkLimit int) []forgeStreamEvent {
-	value = ansiOSCRegexp.ReplaceAllString(value, "")
-	value = ansiCSIRegexp.ReplaceAllString(value, "")
-	value = strings.ReplaceAll(value, "\r", "\n")
-	value = removeControlChars(value)
-	if value == "" {
-		return nil
-	}
-
-	lines := strings.SplitAfter(value, "\n")
-	events := make([]forgeStreamEvent, 0, len(lines))
-	var output strings.Builder
-	flushOutput := func() {
-		text := output.String()
-		output.Reset()
-		for _, chunk := range chunkForgeOutputText(text, chunkLimit) {
-			events = append(events, forgeStreamEvent{Kind: forgeStreamEventOutput, Text: chunk})
-		}
-	}
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			output.WriteString(line)
-			continue
-		}
-		if isFinalAnswerMarker(trimmed) || isForgeLifecycleLine(trimmed) {
-			flushOutput()
-			continue
-		}
-		if isForgeProgressLine(trimmed) {
-			flushOutput()
-			if message := normalizeForgeProgressMessage(trimmed); message != "" {
-				events = append(events, forgeStreamEvent{Kind: forgeStreamEventProgress, Text: message})
-			}
-			continue
-		}
-		output.WriteString(line)
-	}
-	flushOutput()
-	return events
-}
-
-func chunkForgeOutputText(value string, chunkLimit int) []string {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	if chunkLimit <= 0 {
-		return []string{value}
-	}
-	runes := []rune(value)
-	chunks := make([]string, 0, (len(runes)/chunkLimit)+1)
-	for len(runes) > chunkLimit {
-		chunks = append(chunks, string(runes[:chunkLimit]))
-		runes = runes[chunkLimit:]
-	}
-	if len(runes) > 0 {
-		chunks = append(chunks, string(runes))
-	}
-	return chunks
-}
-
-func cleanForgeText(value string) string {
-	value = ansiOSCRegexp.ReplaceAllString(value, "")
-	value = ansiCSIRegexp.ReplaceAllString(value, "")
-	value = strings.ReplaceAll(value, "\r", "\n")
-
-	lines := strings.Split(value, "\n")
-	kept := make([]string, 0, len(lines))
-	previousBlank := false
-	for _, line := range lines {
-		line = strings.TrimRight(removeControlChars(line), " \t")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			if !previousBlank && len(kept) > 0 {
-				kept = append(kept, "")
-				previousBlank = true
-			}
-			continue
-		}
-		if isForgeLifecycleLine(trimmed) || isForgeProgressLine(trimmed) {
-			continue
-		}
-		kept = append(kept, line)
-		previousBlank = false
-	}
-	for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
-		kept = kept[:len(kept)-1]
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 func extractFinalAnswer(value string) string {
@@ -540,10 +444,9 @@ func extractFinalAnswer(value string) string {
 }
 
 func extractMarkedFinalAnswer(value string) (string, bool) {
-	value = ansiOSCRegexp.ReplaceAllString(value, "")
-	value = ansiCSIRegexp.ReplaceAllString(value, "")
+	value = agentruntime.StripANSI(value)
 	value = strings.ReplaceAll(value, "\r", "\n")
-	value = removeControlChars(value)
+	value = agentruntime.RemoveControlChars(value)
 	start := strings.LastIndex(value, finalAnswerStartMarker)
 	if start < 0 {
 		return "", false
@@ -572,19 +475,7 @@ func isFinalMarkdownHeading(line string) bool {
 	return strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "# ")
 }
 
-func truncateText(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if limit <= 0 || value == "" {
-		return value
-	}
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return strings.TrimSpace(string(runes[:limit])) + "\n\n[output truncated]"
-}
-
-func estimateForgeTokenUsage(prompt, output, stderr string) map[string]any {
+func estimateTokenUsage(prompt, output, stderr string) map[string]any {
 	inputTokens := estimateTokens(prompt)
 	outputTokens := estimateTokens(output)
 	stderrTokens := estimateTokens(stderr)
@@ -599,7 +490,7 @@ func estimateForgeTokenUsage(prompt, output, stderr string) map[string]any {
 }
 
 func estimateTokens(value string) int64 {
-	value = strings.TrimSpace(removeControlChars(ansiCSIRegexp.ReplaceAllString(ansiOSCRegexp.ReplaceAllString(value, ""), "")))
+	value = strings.TrimSpace(agentruntime.RemoveControlChars(agentruntime.StripANSI(value)))
 	if value == "" {
 		return 0
 	}
@@ -656,73 +547,6 @@ func int64FromAny(value any) (int64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func removeControlChars(value string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\t' || r == '\n' {
-			return r
-		}
-		if r < 32 || r == 127 {
-			return -1
-		}
-		return r
-	}, value)
-}
-
-func isFinalAnswerMarker(line string) bool {
-	return line == finalAnswerStartMarker || line == finalAnswerEndMarker
-}
-
-func isForgeLifecycleLine(line string) bool {
-	if forgeLifecycleLineRegexp.MatchString(line) {
-		return true
-	}
-	if !strings.HasPrefix(line, "● [") {
-		return false
-	}
-	return strings.Contains(line, "] Initialize ") || strings.Contains(line, "] Finished")
-}
-
-func isForgeProgressLine(line string) bool {
-	if strings.Contains(line, "· Ctrl+C to interrupt") {
-		return startsWithSpinner(line) || forgeProgressInterruptRegexp.MatchString(line)
-	}
-	if startsWithSpinner(line) && normalizedSpinnerStatus(line) != "" {
-		return true
-	}
-	return false
-}
-
-func normalizeForgeProgressMessage(line string) string {
-	line = normalizedSpinnerStatus(line)
-	if index := strings.Index(line, "· Ctrl+C to interrupt"); index >= 0 {
-		line = line[:index]
-	}
-	line = strings.Join(strings.Fields(line), " ")
-	return truncateText(line, 64)
-}
-
-func normalizedSpinnerStatus(line string) string {
-	line = strings.TrimSpace(line)
-	line = strings.TrimSpace(strings.TrimPrefix(line, spinnerPrefix(line)))
-	if line == "" {
-		return ""
-	}
-	return line
-}
-
-func spinnerPrefix(line string) string {
-	for _, prefix := range []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"} {
-		if strings.HasPrefix(line, prefix) {
-			return prefix
-		}
-	}
-	return ""
-}
-
-func startsWithSpinner(line string) bool {
-	return spinnerPrefix(line) != ""
 }
 
 func specialistSuccessResult(output string) map[string]any {
@@ -782,18 +606,21 @@ func specialistStatusAgentID(agentID string) string {
 	return strings.ReplaceAll(strings.TrimSpace(agentID), "-", "_")
 }
 
-func forgeFailureSummary(result forgeResult, output, stderr string) string {
+func failureSummary(result runResult, outcome agentruntime.Outcome, output string) string {
 	parts := []string{"Specialist execution failed."}
-	if result.Err != nil {
+	switch {
+	case result.Err != nil:
 		parts[0] = "Specialist execution failed: " + result.Err.Error() + "."
+	case outcome.FailureDetail != "":
+		parts[0] = "Specialist execution failed: " + outcome.FailureDetail + "."
 	}
-	if diagnostic := forgeFailureDiagnostic(output, stderr); diagnostic != "" {
+	if diagnostic := failureDiagnostic(output, outcome.Stderr); diagnostic != "" {
 		parts = append(parts, "Diagnostic: "+compactText(diagnostic, 800))
 	}
 	return strings.Join(parts, " ")
 }
 
-func forgeFailureDiagnostic(output, stderr string) string {
+func failureDiagnostic(output, stderr string) string {
 	output = strings.TrimSpace(output)
 	stderr = strings.TrimSpace(stderr)
 	if stderr == "" {

@@ -10,17 +10,17 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/assets"
 	"github.com/donske07/agent-workforce/internal/product"
 )
 
-func writeMCPConfig(opts CommonOptions) (string, error) {
+func writeMCPConfig(t installTarget, opts CommonOptions) (string, error) {
 	dir := filepath.Join(stateDir(), "mcp")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -30,9 +30,14 @@ func writeMCPConfig(opts CommonOptions) (string, error) {
 		env := map[string]string{
 			"AGENT_WORKFORCE_HOME":       stateDir(),
 			"AGENT_WORKFORCE_OFFICE_URL": opts.OfficeURL,
+			agentruntime.EnvRuntime:      t.rt.Name(),
 		}
-		if opts.ForgeBin != "" {
-			env["AGENT_WORKFORCE_FORGE_BIN"] = opts.ForgeBin
+		if bin := firstNonEmpty(opts.RuntimeBin, opts.ForgeBin); bin != "" {
+			env[agentruntime.EnvRuntimeBin] = bin
+			if t.rt.Name() == agentruntime.ForgeName {
+				// Read by agent-workforce-mcp releases older than runtime adapters.
+				env["AGENT_WORKFORCE_FORGE_BIN"] = bin
+			}
 		}
 		servers[product.AgentMCPServerName(agent.ID)] = map[string]any{
 			"command": MCPCommand,
@@ -89,33 +94,6 @@ func agentStatePath() string { return filepath.Join(stateDir(), "agents.json") }
 func customAgentsDir() string { return filepath.Join(stateDir(), "custom", "agents") }
 
 func customAgentPath(id string) string { return filepath.Join(customAgentsDir(), id+".md") }
-
-func forgeConfigDir(flag string) string {
-	if flag != "" {
-		return flag
-	}
-	for index, arg := range os.Args {
-		if config, ok := strings.CutPrefix(arg, "--forge-config="); ok {
-			return config
-		}
-		if arg == "--forge-config" && index+1 < len(os.Args) {
-			return os.Args[index+1]
-		}
-	}
-	if env := os.Getenv("FORGE_CONFIG"); env != "" {
-		return env
-	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "forge")
-}
-
-func agentDir(config string) string { return filepath.Join(config, "agents") }
-
-func skillDir(config string) string { return filepath.Join(config, "skills") }
-
-func disabledAgentDir(agentsDir string) string {
-	return filepath.Join(agentsDir, DisabledAgentsDirName)
-}
 
 func isBundled(id string) bool {
 	return slices.Contains(bundledAgents, id)
@@ -175,16 +153,6 @@ func confirm(prompt string, def bool) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("invalid confirmation response %q", s)
-}
-
-func resolveForgeBin(flag string) (string, error) {
-	if flag != "" {
-		return flag, nil
-	}
-	if env := os.Getenv("FORGE_BIN"); env != "" {
-		return env, nil
-	}
-	return exec.LookPath("forge")
 }
 
 func fileSHA(path string) (string, error) {

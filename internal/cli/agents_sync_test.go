@@ -12,16 +12,17 @@ import (
 func TestInventoryDoesNotCleanupLegacyArtifacts(t *testing.T) {
 	useTempHome(t)
 	config := filepath.Join(t.TempDir(), "forge")
+	target := forgeTarget(config)
 	legacyAgent := legacyAgents[0]
-	legacyAgentPath := filepath.Join(agentDir(config), legacyAgent+".md")
-	legacySkillPath := filepath.Join(skillDir(config), legacySkills[0], "SKILL.md")
+	legacyAgentPath := filepath.Join(target.agentsDir(), legacyAgent+".md")
+	legacySkillPath := filepath.Join(target.skillsDir(), legacySkills[0], "SKILL.md")
 	writeTestFile(t, legacyAgentPath, "legacy agent")
 	writeTestFile(t, legacySkillPath, "legacy skill")
 	if err := saveAgentState(map[string]bool{legacyAgent: false}); err != nil {
 		t.Fatal(err)
 	}
 
-	agents, err := inventory(config)
+	agents, err := inventory(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,16 +46,17 @@ func TestInventoryDoesNotCleanupLegacyArtifacts(t *testing.T) {
 func TestSyncAgentsCleansLegacyAndInstallsBundledAgents(t *testing.T) {
 	useTempHome(t)
 	config := filepath.Join(t.TempDir(), "forge")
+	target := forgeTarget(config)
 	legacyAgent := legacyAgents[0]
-	legacyAgentPath := filepath.Join(agentDir(config), legacyAgent+".md")
-	legacySkillPath := filepath.Join(skillDir(config), legacySkills[0], "SKILL.md")
+	legacyAgentPath := filepath.Join(target.agentsDir(), legacyAgent+".md")
+	legacySkillPath := filepath.Join(target.skillsDir(), legacySkills[0], "SKILL.md")
 	writeTestFile(t, legacyAgentPath, "legacy agent")
 	writeTestFile(t, legacySkillPath, "legacy skill")
 	if err := saveAgentState(map[string]bool{legacyAgent: false}); err != nil {
 		t.Fatal(err)
 	}
 
-	actions, err := syncAgents(config, false)
+	actions, err := syncAgents(target, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func TestSyncAgentsCleansLegacyAndInstallsBundledAgents(t *testing.T) {
 		t.Fatalf("sync did not remove legacy state for %s", legacyAgent)
 	}
 	for _, id := range product.AgentIDs() {
-		if !exists(filepath.Join(agentDir(config), id+".md")) {
+		if !exists(filepath.Join(target.agentsDir(), id+".md")) {
 			t.Fatalf("sync did not install bundled agent %s", id)
 		}
 	}
@@ -84,14 +86,15 @@ func TestSyncAgentsCleansLegacyAndInstallsBundledAgents(t *testing.T) {
 func TestSyncAgentFilesPrefersBundledOverrides(t *testing.T) {
 	useTempHome(t)
 	config := filepath.Join(t.TempDir(), "forge")
+	target := forgeTarget(config)
 	id := bundledAgents[0]
 	overrideContent := "---\nid: " + id + "\ntitle: Override\ndescription: Override agent.\n---\n\nOVERRIDE_MARKER\n"
 	writeTestFile(t, customAgentPath(id), overrideContent)
 
-	if _, err := syncAgentFiles(config, false); err != nil {
+	if _, err := syncAgentFiles(target, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	installed, err := os.ReadFile(filepath.Join(agentDir(config), id+".md"))
+	installed, err := os.ReadFile(filepath.Join(target.agentsDir(), id+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}

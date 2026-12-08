@@ -14,4 +14,4 @@ The maintainers will acknowledge a report, assess severity and scope, coordinate
 
 ## Security boundary
 
-Pixel Agent Office is intentionally restricted to localhost. It may display delegated prompts and command output, so do not proxy or expose it to another network. ForgeCode credentials and provider credentials remain managed by ForgeCode and are not stored by Agent Workforce.
+Pixel Agent Office is intentionally restricted to localhost. It may display delegated prompts and command output, so do not proxy or expose it to another network. Runtime credentials (ForgeCode or Claude Code) and provider credentials remain managed by the runtime and are not stored by Agent Workforce.

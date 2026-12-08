@@ -7,12 +7,11 @@ import (
 	"strings"
 )
 
-func removeManifestFiles(manifest *Manifest, config string) ([]string, []string) {
+func removeManifestFiles(manifest *Manifest, t installTarget) ([]string, []string) {
 	removed := []string{}
 	errs := []string{}
-	agentsRoot := agentDir(config)
 	for _, record := range manifest.Agents {
-		paths, err := uninstallAgentPaths(record, agentsRoot)
+		paths, err := uninstallAgentPaths(record, t)
 		if err != nil {
 			errs = append(errs, err.Error())
 			continue
@@ -23,8 +22,8 @@ func removeManifestFiles(manifest *Manifest, config string) ([]string, []string)
 		if record.Path == "" {
 			continue
 		}
-		if !pathWithin(skillDir(config), record.Path) {
-			errs = append(errs, fmt.Sprintf("refusing to remove skill path outside Forge skills directory: %s", record.Path))
+		if !pathWithin(t.skillsDir(), record.Path) {
+			errs = append(errs, fmt.Sprintf("refusing to remove skill path outside %s skills directory: %s", t.rt.Product(), record.Path))
 			continue
 		}
 		removePaths([]string{record.Path}, &removed, &errs)
@@ -32,15 +31,12 @@ func removeManifestFiles(manifest *Manifest, config string) ([]string, []string)
 	return removed, errs
 }
 
-func uninstallAgentPaths(record ManifestRecord, agentsRoot string) ([]string, error) {
+func uninstallAgentPaths(record ManifestRecord, t installTarget) ([]string, error) {
 	if !agentIDPattern.MatchString(record.ID) {
 		return nil, fmt.Errorf("refusing to remove invalid agent id: %s", record.ID)
 	}
 	if record.Source == "custom" {
-		return []string{
-			filepath.Join(agentsRoot, record.ID+".md"),
-			filepath.Join(disabledAgentDir(agentsRoot), record.ID+".md"),
-		}, nil
+		return []string{t.activeAgentPath(record.ID), t.disabledAgentPath(record.ID)}, nil
 	}
 	if record.Source != "" && record.Source != "bundled" {
 		return nil, fmt.Errorf("refusing to remove agent with unknown source %q", record.Source)
@@ -48,8 +44,8 @@ func uninstallAgentPaths(record ManifestRecord, agentsRoot string) ([]string, er
 	if record.Path == "" {
 		return nil, nil
 	}
-	if !pathWithin(agentsRoot, record.Path) {
-		return nil, fmt.Errorf("refusing to remove agent path outside Forge agents directory: %s", record.Path)
+	if !pathWithin(t.agentsDir(), record.Path) && !pathWithin(t.disabledDir(), record.Path) {
+		return nil, fmt.Errorf("refusing to remove agent path outside %s agents directory: %s", t.rt.Product(), record.Path)
 	}
 	return []string{record.Path}, nil
 }

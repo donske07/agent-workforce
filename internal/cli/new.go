@@ -15,68 +15,92 @@ import (
 func newCommand(opts *CommonOptions) *cobra.Command {
 	local := *opts
 	cmd := &cobra.Command{
-		Use:                "new [forge args...]",
-		Short:              "Start a new Forge session with the Agent Workforce coordinator.",
-		Long:               "Start ForgeCode with the Agent Workforce coordinator agent and forward any remaining arguments to Forge.",
-		Example:            "agent-workforce new\nagent-workforce new -p \"Review this repo\"\nagent-workforce new --forge-bin /path/to/forge -p \"Plan this feature\"",
+		Use:   "new [runtime args...]",
+		Short: "Start a new session with the Agent Workforce coordinator.",
+		Long: strings.TrimSpace(`Start the selected runtime (ForgeCode or Claude Code) with the Agent Workforce
+coordinator agent and forward any remaining arguments to it. For Claude Code the generated
+specialist MCP config is passed with --mcp-config.
+
+Agent Workforce reads --runtime, --runtime-bin and --forge-bin before the first "--";
+everything else, and everything after "--", goes to the runtime.`),
+		Example:            "agent-workforce new\nagent-workforce new -p \"Review this repo\"\nagent-workforce new --runtime claude\nagent-workforce new --forge-bin /path/to/forge -p \"Plan this feature\"",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			forgeBinFlag, forgeArgs, helpRequested, err := parseNewCommandArgs(args)
+			parsed, err := parseNewCommandArgs(args)
 			if err != nil {
 				return err
 			}
-			if helpRequested {
+			if parsed.help {
 				return cmd.Help()
 			}
-			if forgeBinFlag != "" {
-				local.ForgeBin = forgeBinFlag
-			}
-			forgeBin, err := resolveForgeBin(local.ForgeBin)
+			local.Runtime = firstNonEmpty(parsed.runtime, local.Runtime)
+			local.RuntimeBin = firstNonEmpty(parsed.runtimeBin, local.RuntimeBin)
+			local.ForgeBin = firstNonEmpty(parsed.forgeBin, local.ForgeBin)
+			t, err := resolveTarget(local)
 			if err != nil {
-				return fmt.Errorf("forge binary resolution failed: %w", err)
+				return err
 			}
-			return launchCoordinatorForge(forgeBin, forgeArgs)
+			bin, err := resolveRuntimeBin(t, local)
+			if err != nil {
+				return fmt.Errorf("%s binary resolution failed: %w", t.rt.Name(), err)
+			}
+			mcpConfig := ""
+			if exists(mcpConfigPath()) {
+				mcpConfig = mcpConfigPath()
+			}
+			return coordinatorRunner(bin, t.rt.CoordinatorArgs(product.CoordinatorAgentID, mcpConfig, parsed.runtimeArgs))
 		},
 	}
-	cmd.Flags().StringVar(&local.ForgeBin, "forge-bin", "", "Forge binary path. Defaults to FORGE_BIN or PATH lookup.")
 	return cmd
 }
 
-func parseNewCommandArgs(args []string) (string, []string, bool, error) {
-	forgeArgs := []string{}
-	forgeBin := ""
+type newCommandArgs struct {
+	runtime     string
+	runtimeBin  string
+	forgeBin    string
+	runtimeArgs []string
+	help        bool
+}
+
+func parseNewCommandArgs(args []string) (newCommandArgs, error) {
+	parsed := newCommandArgs{runtimeArgs: []string{}}
+	ownFlags := map[string]*string{
+		"--runtime":     &parsed.runtime,
+		"--runtime-bin": &parsed.runtimeBin,
+		"--forge-bin":   &parsed.forgeBin,
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		switch {
-		case arg == "--":
-			forgeArgs = append(forgeArgs, args[i+1:]...)
-			return forgeBin, forgeArgs, false, nil
-		case arg == "--help" || arg == "-h":
-			return forgeBin, forgeArgs, true, nil
-		case arg == "--forge-bin":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return "", nil, false, errors.New("--forge-bin requires a value")
+		if arg == "--" {
+			parsed.runtimeArgs = append(parsed.runtimeArgs, args[i+1:]...)
+			return parsed, nil
+		}
+		if arg == "--help" || arg == "-h" {
+			parsed.help = true
+			return parsed, nil
+		}
+		name, value, inline := strings.Cut(arg, "=")
+		target, own := ownFlags[name]
+		if !own {
+			parsed.runtimeArgs = append(parsed.runtimeArgs, arg)
+			continue
+		}
+		if !inline {
+			if i+1 >= len(args) {
+				return parsed, errors.New(name + " requires a value")
 			}
 			i++
-			forgeBin = args[i]
-		case strings.HasPrefix(arg, "--forge-bin="):
-			forgeBin = strings.TrimPrefix(arg, "--forge-bin=")
-			if forgeBin == "" {
-				return "", nil, false, errors.New("--forge-bin requires a value")
-			}
-		default:
-			forgeArgs = append(forgeArgs, arg)
+			value = args[i]
 		}
+		if value == "" {
+			return parsed, errors.New(name + " requires a value")
+		}
+		*target = value
 	}
-	return forgeBin, forgeArgs, false, nil
+	return parsed, nil
 }
 
-var coordinatorForgeRunner = runExternalCommand
-
-func launchCoordinatorForge(forgeBin string, forgeArgs []string) error {
-	args := append([]string{"--agent", product.CoordinatorAgentID}, forgeArgs...)
-	return coordinatorForgeRunner(forgeBin, args)
-}
+var coordinatorRunner = runExternalCommand
 
 func runExternalCommand(name string, args []string) error {
 	cmd := exec.Command(name, args...)

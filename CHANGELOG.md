@@ -8,6 +8,10 @@ The project follows Keep a Changelog and intends to use Semantic Versioning afte
 
 ### Added
 
+- Claude Code runtime support. Choose it with `install --runtime claude`.
+- Runtime adapters (`internal/agentruntime`). Bundled agents and the delegation skill are runtime-neutral templates rendered in each runtime's format; ForgeCode output is unchanged.
+- `--runtime`, `--runtime-config`, `--runtime-bin` and `--skip-runtime-validation` flags, and the `AGENT_WORKFORCE_RUNTIME` environment variable. The `--forge-*` flags still work for ForgeCode.
+- Reported token usage and cost in Office run events for Claude Code specialist runs.
 - Coordinator-driven ForgeCode sessions and MCP specialist tools.
 - Local Pixel Agent Office for workforce state and Forge output.
 - Agent installation, activation, validation, editing, and synchronization commands.
@@ -18,3 +22,4 @@ The project follows Keep a Changelog and intends to use Semantic Versioning afte
 - Restrict Pixel Agent Office to loopback hosts and same-origin browser requests.
 - Bound Office request bodies and MCP stdio messages.
 - Validate agent identifiers and manifest paths before deletion.
+- For runtimes whose config directory also holds the user's own agents (Claude Code), refuse to replace files Agent Workforce did not write, and skip legacy-name cleanup there.

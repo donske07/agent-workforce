@@ -37,8 +37,8 @@ Audit/completion metadata is still recorded in Pixel Agent Office logs when the 
 
 - Runtime MCP response behavior in `internal/mcp/server.go`.
 - Runtime response-contract tests in `internal/mcp/server_test.go`.
-- Bundled coordinator instructions in `internal/assets/files/forge/agents/coordinator.md`.
-- Bundled delegation skill instructions in `internal/assets/files/forge/skills/delegate-to-workforce-experts/SKILL.md`.
+- Bundled coordinator instructions in `internal/assets/files/source/agents/coordinator.md`.
+- Bundled delegation skill instructions in `internal/assets/files/source/skills/delegate-to-workforce-experts/SKILL.md`.
 - Bundled specialist final-response instructions in all programmer agent files.
 - Product/instruction tests that assert old audit-trail wording.
 
@@ -74,21 +74,21 @@ Runtime and product tests:
 
 Bundled instructions:
 
-- Coordinator response hygiene: `internal/assets/files/forge/agents/coordinator.md:186-198`
-- Delegation skill response hygiene and audit section: `internal/assets/files/forge/skills/delegate-to-workforce-experts/SKILL.md:95-123`
-- Specialist final-response rules: all programmer agent files under `internal/assets/files/forge/agents/*programmer.md`
+- Coordinator response hygiene: `internal/assets/files/source/agents/coordinator.md:186-198`
+- Delegation skill response hygiene and audit section: `internal/assets/files/source/skills/delegate-to-workforce-experts/SKILL.md:95-123`
+- Specialist final-response rules: all programmer agent files under `internal/assets/files/source/agents/*programmer.md`
 
 Current programmer specialist files:
 
-- `internal/assets/files/forge/agents/backend-programmer.md`
-- `internal/assets/files/forge/agents/frontend-programmer.md`
-- `internal/assets/files/forge/agents/qa-programmer.md`
-- `internal/assets/files/forge/agents/data-programmer.md`
-- `internal/assets/files/forge/agents/policy-programmer.md`
-- `internal/assets/files/forge/agents/workflow-programmer.md`
-- `internal/assets/files/forge/agents/ai-model-programmer.md`
-- `internal/assets/files/forge/agents/privacy-security-programmer.md`
-- `internal/assets/files/forge/agents/mcp-agent-platform-programmer.md`
+- `internal/assets/files/source/agents/backend-programmer.md`
+- `internal/assets/files/source/agents/frontend-programmer.md`
+- `internal/assets/files/source/agents/qa-programmer.md`
+- `internal/assets/files/source/agents/data-programmer.md`
+- `internal/assets/files/source/agents/policy-programmer.md`
+- `internal/assets/files/source/agents/workflow-programmer.md`
+- `internal/assets/files/source/agents/ai-model-programmer.md`
+- `internal/assets/files/source/agents/privacy-security-programmer.md`
+- `internal/assets/files/source/agents/mcp-agent-platform-programmer.md`
 
 ## Contract Boundaries
 
@@ -267,7 +267,7 @@ REASON: implementation did not complete and reliability behaviour remains unchan
   - Requirements:
     - Remove `specialistAuditTrail` and audit markdown helper functions if they are no longer used after the response payload is simplified.
     - If an `audit_trail` field is intentionally kept for a non-response destination, keep only the compact data helper needed for that destination and remove markdown rendering helpers.
-    - Do not remove `estimateForgeTokenUsage` if it is still needed for `forge_run_finished` event metadata.
+    - Do not remove `estimateTokenUsage` if it is still needed for `forge_run_finished` event metadata.
 
 - [x] Task 5. Update `internal/mcp/server_test.go` for the new response contract.
   - Rationale: Existing tests assert the old behavior, including `structuredContent` and visible audit markdown.
@@ -281,10 +281,10 @@ REASON: implementation did not complete and reliability behaviour remains unchan
     - Update or replace helpers that currently decode success payloads from `structuredContent` or JSON text.
     - Keep separate assertions that Office completion events still contain audit/completion metadata.
 
-- [x] Task 6. Update the coordinator response hygiene section in `internal/assets/files/forge/agents/coordinator.md:186-198`.
+- [x] Task 6. Update the coordinator response hygiene section in `internal/assets/files/source/agents/coordinator.md:186-198`.
   - Rationale: Remove the requirement to include audit trails from successful specialist MCP results. Replace it with guidance that audit/completion metadata is recorded in Pixel Agent Office logs and should only be surfaced when the user explicitly asks for operational diagnostics.
 
-- [x] Task 7. Replace the audit-trail requirement in `internal/assets/files/forge/skills/delegate-to-workforce-experts/SKILL.md:95-123`.
+- [x] Task 7. Replace the audit-trail requirement in `internal/assets/files/source/skills/delegate-to-workforce-experts/SKILL.md:95-123`.
   - Rationale: The delegation skill currently tells agents to preserve audit trails from MCP results, which conflicts with the minimal MCP response contract.
 
 - [x] Task 8. Add a `Minimal MCP Response Contract` section to the delegation skill.
@@ -304,15 +304,15 @@ REASON: implementation did not complete and reliability behaviour remains unchan
 - [x] Task 12. Update all programmer specialist files to request compact final-answer/status-block responses.
   - Rationale: Because the MCP response will contain only text, specialist final answers should be predictable, compact, and easy for the coordinator to synthesize.
   - Files:
-    - `internal/assets/files/forge/agents/backend-programmer.md`
-    - `internal/assets/files/forge/agents/frontend-programmer.md`
-    - `internal/assets/files/forge/agents/qa-programmer.md`
-    - `internal/assets/files/forge/agents/data-programmer.md`
-    - `internal/assets/files/forge/agents/policy-programmer.md`
-    - `internal/assets/files/forge/agents/workflow-programmer.md`
-    - `internal/assets/files/forge/agents/ai-model-programmer.md`
-    - `internal/assets/files/forge/agents/privacy-security-programmer.md`
-    - `internal/assets/files/forge/agents/mcp-agent-platform-programmer.md`
+    - `internal/assets/files/source/agents/backend-programmer.md`
+    - `internal/assets/files/source/agents/frontend-programmer.md`
+    - `internal/assets/files/source/agents/qa-programmer.md`
+    - `internal/assets/files/source/agents/data-programmer.md`
+    - `internal/assets/files/source/agents/policy-programmer.md`
+    - `internal/assets/files/source/agents/workflow-programmer.md`
+    - `internal/assets/files/source/agents/ai-model-programmer.md`
+    - `internal/assets/files/source/agents/privacy-security-programmer.md`
+    - `internal/assets/files/source/agents/mcp-agent-platform-programmer.md`
 
 - [x] Task 13. Use flexible wording for optional status-block fields.
   - Rationale: Not every task has changed files, commands, tests, risks, or follow-up items. The instruction should allow irrelevant fields to be omitted or marked as `not applicable`.
@@ -350,7 +350,7 @@ REASON: implementation did not complete and reliability behaviour remains unchan
 
 ### Coordinator replacement guidance
 
-Replace the audit-specific instruction currently at `internal/assets/files/forge/agents/coordinator.md:196` with:
+Replace the audit-specific instruction currently at `internal/assets/files/source/agents/coordinator.md:196` with:
 
 ```md
 - Treat each successful specialist MCP result as the specialist's compact final-answer text. Do not expect `structuredContent`, audit trail markdown, raw MCP JSON, subprocess details, stdout/stderr wrappers, or duplicated metadata in the MCP response. Agent Workforce records specialist completion metadata in Pixel Agent Office logs instead of returning it to the coordinator.
@@ -358,7 +358,7 @@ Replace the audit-specific instruction currently at `internal/assets/files/forge
 
 ### Skill minimal response contract section
 
-Add or replace the audit section in `internal/assets/files/forge/skills/delegate-to-workforce-experts/SKILL.md:107-123` with:
+Add or replace the audit section in `internal/assets/files/source/skills/delegate-to-workforce-experts/SKILL.md:107-123` with:
 
 ```md
 ## Minimal MCP Response Contract
@@ -431,7 +431,7 @@ Do not include audit trails in final user responses unless the user explicitly a
 
 ### Specialist agent rule addition
 
-Add this near the existing final-response guidance in each specialist agent file, such as `internal/assets/files/forge/agents/backend-programmer.md:37-44`:
+Add this near the existing final-response guidance in each specialist agent file, such as `internal/assets/files/source/agents/backend-programmer.md:37-44`:
 
 ```md
 - Format the final response as compact final-answer text when applicable, using fields such as STATUS, AGENT, TASK, SUMMARY, FILES, COMMANDS, TESTS, TYPECHECK_LINT, RISKS, FOLLOW_UP, HUMAN_REVIEW, and REASON. Do not manually construct MCP JSON; the MCP server wraps this text in the response envelope.

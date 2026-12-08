@@ -14,7 +14,7 @@ Requirements:
 
 - Go 1.25.13 or newer
 - `make`
-- ForgeCode and a `forge` command on `PATH` for live integration testing
+- For live integration testing, the runtime you change: ForgeCode (`forge`) or Claude Code (`claude`) on `PATH`
 
 ```sh
 git clone https://github.com/donske07/agent-workforce.git
@@ -28,6 +28,12 @@ Build both commands locally:
 make build
 ./bin/agent-workforce --help
 ```
+
+## Runtimes
+
+Runtime-specific behaviour (agent file format, tool names, command-line arguments, output parsing) lives in `internal/agentruntime`, one adapter per runtime. Bundled agents and skills are written once as templates in `internal/assets/files/source` and rendered per runtime at install.
+
+When you change a bundled agent, skill or the Forge adapter, `go test ./internal/agentruntime` compares the rendered Forge output with `internal/agentruntime/testdata/forge`. Update those files only when the Forge output is meant to change.
 
 ## Pull requests
 
