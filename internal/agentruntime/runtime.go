@@ -65,9 +65,11 @@ type Runtime interface {
 	// RenderAgent writes an agent definition in this runtime's file format.
 	RenderAgent(spec AgentSpec) ([]byte, error)
 
-	// CoordinatorArgs builds the arguments that start an interactive
-	// coordinator session. mcpConfigPath is empty when no config was generated.
-	CoordinatorArgs(coordinatorID, mcpConfigPath string, extra []string) []string
+	// CoordinatorArgs builds the arguments that start a coordinator session.
+	// mcpConfigPath is empty when no config was generated. specialistServers
+	// names the generated MCP servers in that config; a runtime that cannot ask
+	// for tool approval in non-interactive mode may pre-approve them.
+	CoordinatorArgs(coordinatorID, mcpConfigPath string, specialistServers, extra []string) []string
 	// SpecialistArgs builds the arguments that run one specialist
 	// non-interactively with the given prompt.
 	SpecialistArgs(agentID, prompt string) []string

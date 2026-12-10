@@ -19,7 +19,9 @@ func newCommand(opts *CommonOptions) *cobra.Command {
 		Short: "Start a new session with the Agent Workforce coordinator.",
 		Long: strings.TrimSpace(`Start the selected runtime (ForgeCode or Claude Code) with the Agent Workforce
 coordinator agent and forward any remaining arguments to it. For Claude Code the generated
-specialist MCP config is passed with --mcp-config.
+specialist MCP config is passed with --mcp-config. With -p/--print, Claude Code cannot ask
+for tool approval, so the specialist servers are pre-approved with --allowedTools unless you
+pass your own --allowedTools.
 
 Agent Workforce reads --runtime, --runtime-bin and --forge-bin before the first "--";
 everything else, and everything after "--", goes to the runtime.`),
@@ -48,7 +50,11 @@ everything else, and everything after "--", goes to the runtime.`),
 			if exists(mcpConfigPath()) {
 				mcpConfig = mcpConfigPath()
 			}
-			return coordinatorRunner(bin, t.rt.CoordinatorArgs(product.CoordinatorAgentID, mcpConfig, parsed.runtimeArgs))
+			servers := []string{}
+			for _, agent := range product.SpecialistAgents() {
+				servers = append(servers, product.AgentMCPServerName(agent.ID))
+			}
+			return coordinatorRunner(bin, t.rt.CoordinatorArgs(product.CoordinatorAgentID, mcpConfig, servers, parsed.runtimeArgs))
 		},
 	}
 	return cmd

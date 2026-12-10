@@ -262,14 +262,31 @@ func TestResolveSpecialistBinPrecedence(t *testing.T) {
 }
 
 func TestLaunchArguments(t *testing.T) {
-	if got := Forge().CoordinatorArgs("coordinator", "/cfg.json", []string{"-p", "x"}); !reflect.DeepEqual(got, []string{"--agent", "coordinator", "-p", "x"}) {
+	servers := []string{"agent-workforce-mcp-qa-programmer", "agent-workforce-mcp-backend-programmer"}
+	if got := Forge().CoordinatorArgs("coordinator", "/cfg.json", servers, []string{"-p", "x"}); !reflect.DeepEqual(got, []string{"--agent", "coordinator", "-p", "x"}) {
 		t.Fatalf("forge coordinator args: %v", got)
 	}
-	if got := Claude().CoordinatorArgs("coordinator", "/cfg.json", []string{"-p", "x"}); !reflect.DeepEqual(got, []string{"--agent", "coordinator", "--mcp-config", "/cfg.json", "-p", "x"}) {
-		t.Fatalf("claude coordinator args: %v", got)
-	}
-	if got := Claude().CoordinatorArgs("coordinator", "", nil); !reflect.DeepEqual(got, []string{"--agent", "coordinator"}) {
+	if got := Claude().CoordinatorArgs("coordinator", "", servers, nil); !reflect.DeepEqual(got, []string{"--agent", "coordinator"}) {
 		t.Fatalf("claude coordinator args without config: %v", got)
+	}
+	allow := "mcp__agent-workforce-mcp-qa-programmer,mcp__agent-workforce-mcp-backend-programmer"
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		want  []string
+	}{
+		{"interactive keeps approval prompts", []string{"--model", "opus"}, []string{"--model", "opus"}},
+		{"print mode pre-approves specialists", []string{"-p", "x"}, []string{"-p", "x", "--allowedTools", allow}},
+		{"long print flag", []string{"x", "--print"}, []string{"x", "--print", "--allowedTools", allow}},
+		{"own allowedTools wins", []string{"-p", "x", "--allowedTools", "Read"}, []string{"-p", "x", "--allowedTools", "Read"}},
+		{"own allowed-tools= wins", []string{"-p", "--allowed-tools=Read", "x"}, []string{"-p", "--allowed-tools=Read", "x"}},
+		{"-p after -- is not a flag", []string{"--", "-p"}, []string{"--", "-p"}},
+	} {
+		got := Claude().CoordinatorArgs("coordinator", "/cfg.json", servers, tc.extra)
+		want := append([]string{"--agent", "coordinator", "--mcp-config", "/cfg.json"}, tc.want...)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s:\ngot  %v\nwant %v", tc.name, got, want)
+		}
 	}
 
 	t.Setenv(EnvClaudePermissionMode, "")

@@ -133,7 +133,7 @@ func isForgeNative(spec AgentSpec) bool {
 	return true
 }
 
-func (forgeRuntime) CoordinatorArgs(coordinatorID, _ string, extra []string) []string {
+func (forgeRuntime) CoordinatorArgs(coordinatorID, _ string, _, extra []string) []string {
 	return append([]string{"--agent", coordinatorID}, extra...)
 }
 

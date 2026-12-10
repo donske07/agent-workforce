@@ -89,7 +89,8 @@ agent-workforce install --dry-run --skip-runtime-validation
 
 - Agents go to `~/.claude/agents` and the delegation skill to `~/.claude/skills`, next to your own. Install refuses to replace any file there that Agent Workforce did not write. Uninstall removes only files recorded in the manifest. Deactivated agents are parked in `~/.agent-workforce/disabled/claude/agents`, outside Claude Code's agents directory.
 - `agent-workforce new` starts `claude --agent coordinator --mcp-config ~/.agent-workforce/mcp/agent-workforce.json`. The coordinator has no write, edit or shell tools and cannot use Claude Code's native subagents, so all implementation work goes through the MCP specialists.
-- Claude Code asks before the coordinator's first call to each specialist tool. To skip those prompts, add an allow rule for each specialist server you trust, such as `mcp__agent-workforce-mcp-qa-programmer`, to your Claude Code permission settings.
+- In an interactive session, Claude Code asks before the coordinator's first call to each specialist tool. To skip those prompts, add an allow rule for each specialist server you trust, such as `mcp__agent-workforce-mcp-qa-programmer`, to your Claude Code permission settings.
+- In print mode (`agent-workforce new -p "…"`) Claude Code cannot ask, so `new` pre-approves the Agent Workforce specialist servers with `--allowedTools`. Specialists then run and edit files without a prompt. Pass your own `--allowedTools` to replace that list.
 - Specialists run as `claude -p --agent <id>` with `--permission-mode acceptEdits`. They can read and edit files, but they can only run shell commands that your Claude Code settings already allow; anything else that would prompt is denied. Set `AGENT_WORKFORCE_CLAUDE_PERMISSION_MODE` to choose another mode. Only use modes your organisation permits.
 - Office run events record the token usage and cost Claude Code reports for each specialist run. For ForgeCode, usage is estimated.
 

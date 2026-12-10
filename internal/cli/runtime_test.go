@@ -236,9 +236,16 @@ func TestNewCommandLaunchesClaudeWithMCPConfig(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--agent", product.CoordinatorAgentID, "--mcp-config", mcpConfigPath(), "-p", "Review this repo"}
+	allowed := []string{}
+	for _, agent := range product.SpecialistAgents() {
+		allowed = append(allowed, "mcp__"+product.AgentMCPServerName(agent.ID))
+	}
+	want := []string{"--agent", product.CoordinatorAgentID, "--mcp-config", mcpConfigPath(), "-p", "Review this repo", "--allowedTools", strings.Join(allowed, ",")}
 	if gotName != "/custom/claude" || !reflect.DeepEqual(gotArgs, want) {
 		t.Fatalf("unexpected launch: %s %#v", gotName, gotArgs)
+	}
+	if len(allowed) != 9 {
+		t.Fatalf("expected 9 specialist servers, got %v", allowed)
 	}
 
 	cmd = newCommand(&CommonOptions{})

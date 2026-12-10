@@ -103,12 +103,52 @@ func (rt claudeRuntime) RenderAgent(spec AgentSpec) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-func (claudeRuntime) CoordinatorArgs(coordinatorID, mcpConfigPath string, extra []string) []string {
+// CoordinatorArgs starts the coordinator with the generated specialist MCP
+// config. In print mode (-p/--print) Claude Code cannot ask for tool approval
+// and denies every specialist call, so the specialist servers are pre-approved
+// with --allowedTools, unless the caller passed their own --allowedTools.
+// Interactive sessions keep Claude Code's approval prompts.
+func (claudeRuntime) CoordinatorArgs(coordinatorID, mcpConfigPath string, specialistServers, extra []string) []string {
 	args := []string{"--agent", coordinatorID}
 	if mcpConfigPath != "" {
 		args = append(args, "--mcp-config", mcpConfigPath)
 	}
-	return append(args, extra...)
+	args = append(args, extra...)
+	if mcpConfigPath == "" || len(specialistServers) == 0 || !claudePrintMode(extra) || claudeHasAllowedTools(extra) {
+		return args
+	}
+	allowed := make([]string, 0, len(specialistServers))
+	for _, server := range specialistServers {
+		allowed = append(allowed, "mcp__"+server)
+	}
+	// Appended last: --allowedTools takes a variable number of values, so
+	// placing it before the prompt would swallow a positional prompt.
+	return append(args, "--allowedTools", strings.Join(allowed, ","))
+}
+
+func claudePrintMode(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "-p" || arg == "--print" {
+			return true
+		}
+	}
+	return false
+}
+
+func claudeHasAllowedTools(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--allowedTools" || name == "--allowed-tools" {
+			return true
+		}
+	}
+	return false
 }
 
 func (claudeRuntime) SpecialistArgs(agentID, prompt string) []string {
