@@ -13,6 +13,7 @@ The project follows Keep a Changelog and intends to use Semantic Versioning afte
 - `--runtime`, `--runtime-config`, `--runtime-bin` and `--skip-runtime-validation` flags, and the `AGENT_WORKFORCE_RUNTIME` environment variable. The `--forge-*` flags still work for ForgeCode.
 - Reported token usage and cost in Office run events for Claude Code specialist runs.
 - `agent-workforce new -p` with Claude Code pre-approves the specialist MCP servers, so headless runs can delegate.
+- `agent-workforce new -p` with Claude Code shows specialist progress and formats the final answer when output goes to a terminal. Use `--raw` for unchanged output.
 - Coordinator-driven ForgeCode sessions and MCP specialist tools.
 - Local Pixel Agent Office for workforce state and Forge output.
 - Agent installation, activation, validation, editing, and synchronization commands.

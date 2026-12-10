@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/product"
 )
 
@@ -23,9 +24,13 @@ specialist MCP config is passed with --mcp-config. With -p/--print, Claude Code 
 for tool approval, so the specialist servers are pre-approved with --allowedTools unless you
 pass your own --allowedTools.
 
-Agent Workforce reads --runtime, --runtime-bin and --forge-bin before the first "--";
+When -p output goes to a terminal and the runtime supports it (Claude Code), Agent Workforce
+shows which specialists are working and formats the final answer. Piped output, --raw, or your
+own --output-format leave the runtime's output unchanged. NO_COLOR turns off colour.
+
+Agent Workforce reads --runtime, --runtime-bin, --forge-bin and --raw before the first "--";
 everything else, and everything after "--", goes to the runtime.`),
-		Example:            "agent-workforce new\nagent-workforce new -p \"Review this repo\"\nagent-workforce new --runtime claude\nagent-workforce new --forge-bin /path/to/forge -p \"Plan this feature\"",
+		Example:            "agent-workforce new\nagent-workforce new -p \"Review this repo\"\nagent-workforce new --runtime claude\nagent-workforce new -p --raw \"Summarise this repo\" > summary.md\nagent-workforce new --forge-bin /path/to/forge -p \"Plan this feature\"",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			parsed, err := parseNewCommandArgs(args)
@@ -54,7 +59,13 @@ everything else, and everything after "--", goes to the runtime.`),
 			for _, agent := range product.SpecialistAgents() {
 				servers = append(servers, product.AgentMCPServerName(agent.ID))
 			}
-			return coordinatorRunner(bin, t.rt.CoordinatorArgs(product.CoordinatorAgentID, mcpConfig, servers, parsed.runtimeArgs))
+			launchArgs := t.rt.CoordinatorArgs(product.CoordinatorAgentID, mcpConfig, servers, parsed.runtimeArgs)
+			if streamer, ok := t.rt.(agentruntime.PrintStreamer); ok && !parsed.raw && stdoutIsTerminal() {
+				if streamArgs, ok := streamer.StreamPrintArgs(launchArgs); ok {
+					return printRunner(bin, streamArgs, streamer)
+				}
+			}
+			return coordinatorRunner(bin, launchArgs)
 		},
 	}
 	return cmd
@@ -66,6 +77,7 @@ type newCommandArgs struct {
 	forgeBin    string
 	runtimeArgs []string
 	help        bool
+	raw         bool
 }
 
 func parseNewCommandArgs(args []string) (newCommandArgs, error) {
@@ -84,6 +96,10 @@ func parseNewCommandArgs(args []string) (newCommandArgs, error) {
 		if arg == "--help" || arg == "-h" {
 			parsed.help = true
 			return parsed, nil
+		}
+		if arg == "--raw" {
+			parsed.raw = true
+			continue
 		}
 		name, value, inline := strings.Cut(arg, "=")
 		target, own := ownFlags[name]

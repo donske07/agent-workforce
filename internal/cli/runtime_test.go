@@ -229,7 +229,9 @@ func TestNewCommandLaunchesClaudeWithMCPConfig(t *testing.T) {
 		gotName, gotArgs = name, append([]string(nil), args...)
 		return nil
 	}
-	t.Cleanup(func() { coordinatorRunner = previous })
+	previousTTY := stdoutIsTerminal
+	stdoutIsTerminal = func() bool { return false }
+	t.Cleanup(func() { coordinatorRunner, stdoutIsTerminal = previous, previousTTY })
 
 	cmd := newCommand(&CommonOptions{RuntimeConfig: filepath.Join(home, ".claude")})
 	cmd.SetArgs([]string{"--runtime", "claude", "--runtime-bin=/custom/claude", "-p", "Review this repo"})

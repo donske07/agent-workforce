@@ -103,6 +103,8 @@ agent-workforce new
 agent-workforce new -p "Review this repository and propose the smallest safe implementation plan"
 ```
 
+With Claude Code, a `-p` run in a terminal shows each specialist as it starts and finishes, then prints the final answer formatted for the terminal. Piped or redirected output, `--raw`, or your own `--output-format` leave Claude Code's output unchanged. Set `NO_COLOR` to turn off colour. ForgeCode output is always passed through as-is.
+
 Manage the installed agents:
 
 ```sh

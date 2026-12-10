@@ -139,16 +139,7 @@ func claudePrintMode(args []string) bool {
 }
 
 func claudeHasAllowedTools(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--allowedTools" || name == "--allowed-tools" {
-			return true
-		}
-	}
-	return false
+	return claudeHasFlag(args, "--allowedTools", "--allowed-tools")
 }
 
 func (claudeRuntime) SpecialistArgs(agentID, prompt string) []string {
@@ -189,10 +180,13 @@ type claudeEvent struct {
 }
 
 type claudeContent struct {
-	Type  string         `json:"type"`
-	Text  string         `json:"text"`
-	Name  string         `json:"name"`
-	Input map[string]any `json:"input"`
+	Type      string         `json:"type"`
+	ID        string         `json:"id"`
+	Text      string         `json:"text"`
+	Name      string         `json:"name"`
+	Input     map[string]any `json:"input"`
+	ToolUseID string         `json:"tool_use_id"`
+	IsError   bool           `json:"is_error"`
 }
 
 func (p *claudeParser) Feed(stream, chunk string) []StreamEvent {
