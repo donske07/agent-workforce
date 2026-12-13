@@ -231,6 +231,33 @@ var claudeWrapperCommands = map[string]bool{
 	"env": true, "sudo": true, "doas": true, "su": true, "xargs": true, "eval": true, "exec": true,
 	"nohup": true, "command": true, "builtin": true, "time": true, "timeout": true, "nice": true,
 	"watch": true, "script": true, "find": true, "parallel": true,
+	// Package runners download and run arbitrary packages.
+	"npx": true, "pnpx": true, "bunx": true, "uvx": true, "pipx": true,
+	// Remote shells, debuggers and process wrappers run the program they are given.
+	"ssh": true, "chroot": true, "strace": true, "ltrace": true, "dtrace": true, "gdb": true, "lldb": true,
+	"stdbuf": true, "unbuffer": true, "arch": true, "caffeinate": true, "flock": true, "setsid": true,
+	"nsenter": true, "unshare": true, "runuser": true, "ionice": true, "taskset": true,
+	// awk programs can call system().
+	"awk": true, "gawk": true, "nawk": true, "mawk": true,
+}
+
+// claudeSubcommandTools do many unrelated things, so a rule must name a
+// subcommand (or a make target), never just the tool or a global flag such as
+// git -c. The listed subcommands run other programs and are rejected.
+var claudeSubcommandTools = map[string]map[string]bool{
+	"go":      {"run": true, "generate": true, "tool": true},
+	"git":     {"config": true, "submodule": true, "bisect": true, "filter-branch": true, "difftool": true, "mergetool": true},
+	"npm":     {"exec": true, "x": true, "explore": true, "create": true, "init": true},
+	"pnpm":    {"exec": true, "dlx": true, "create": true},
+	"yarn":    {"exec": true, "dlx": true, "create": true},
+	"bun":     {"x": true, "exec": true, "create": true},
+	"cargo":   {},
+	"make":    {},
+	"uv":      {"run": true, "tool": true},
+	"poetry":  {"run": true, "shell": true},
+	"docker":  {"run": true, "exec": true, "compose": true, "create": true, "start": true},
+	"podman":  {"run": true, "exec": true, "compose": true, "create": true, "start": true},
+	"kubectl": {"exec": true, "run": true, "debug": true, "attach": true},
 }
 
 // claudeInterpreters run code given on the command line, so a rule must name
@@ -245,6 +272,8 @@ var claudeInlineCodeFlags = map[string]bool{"-c": true, "-e": true, "-E": true, 
 // ValidateClaudeAllowRule accepts only narrow shell rules: Bash(<prefix>) for
 // one exact command or Bash(<prefix>:*) for a command prefix. It rejects bare
 // Bash, wildcards, shell metacharacters, and commands that run other commands.
+// It cannot make a rule safe: a prefix rule allows any later arguments, and
+// commands such as npm test or make check run code the repository defines.
 func ValidateClaudeAllowRule(rule string) error {
 	invalid := func(reason string) error {
 		return fmt.Errorf("allow rule %q rejected: %s", rule, reason)
@@ -267,6 +296,14 @@ func ValidateClaudeAllowRule(rule string) error {
 	}
 	if claudeWrapperCommands[program] {
 		return invalid(program + " runs other commands, so it would allow anything")
+	}
+	if blocked, ok := claudeSubcommandTools[program]; ok {
+		if len(words) < 2 || strings.HasPrefix(words[1], "-") || strings.Contains(words[1], "=") {
+			return invalid(program + " does many things; name a subcommand or target, for example Bash(" + program + " test:*)")
+		}
+		if blocked[words[1]] {
+			return invalid(program + " " + words[1] + " runs other programs, so it would allow anything")
+		}
 	}
 	if claudeInterpreters[strings.TrimRight(program, "0123456789.")] {
 		if len(words) < 2 || claudeInlineCodeFlags[words[1]] {

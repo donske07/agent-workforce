@@ -35,6 +35,13 @@ func TestValidateClaudeAllowRule(t *testing.T) {
 		"Bash(python3 -m pytest:*)",
 		"Bash(/usr/local/bin/go build:*)",
 		"Bash(make check)",
+		"Bash(git status)",
+		"Bash(git diff:*)",
+		"Bash(npm test)",
+		"Bash(npm run lint)",
+		"Bash(cargo test:*)",
+		"Bash(docker build:*)",
+		"Bash(uv sync)",
 	} {
 		if err := ValidateClaudeAllowRule(rule); err != nil {
 			t.Fatalf("%s should be accepted: %v", rule, err)
@@ -48,6 +55,15 @@ func TestValidateClaudeAllowRule(t *testing.T) {
 		"Bash(sh:*)", "Bash(bash -c:*)", "Bash(/bin/zsh:*)", "Bash(env:*)", "Bash(sudo go test)", "Bash(xargs:*)",
 		"Bash(find . -name x:*)", "Bash(python3:*)", "Bash(python3.12 -c:*)", "Bash(node -e:*)", "Bash(perl:*)",
 		"Read", "Edit(*)", "WebFetch", "mcp__server__tool", "bash(go test:*)",
+		// Package runners, remote shells and process wrappers.
+		"Bash(npx:*)", "Bash(npx tsc)", "Bash(bunx:*)", "Bash(uvx:*)", "Bash(pnpx:*)", "Bash(ssh:*)", "Bash(chroot:*)",
+		"Bash(strace:*)", "Bash(stdbuf:*)", "Bash(arch:*)", "Bash(caffeinate:*)", "Bash(awk:*)",
+		// Multi-purpose tools without a subcommand, or with one that runs other programs.
+		"Bash(go:*)", "Bash(git:*)", "Bash(make:*)", "Bash(cargo:*)", "Bash(npm:*)", "Bash(docker:*)",
+		"Bash(git -c:*)", "Bash(make SHELL=sh:*)", "Bash(go run:*)", "Bash(go generate:*)", "Bash(go tool:*)",
+		"Bash(git config:*)", "Bash(git submodule:*)", "Bash(npm exec:*)", "Bash(npm x:*)", "Bash(pnpm dlx:*)",
+		"Bash(yarn dlx:*)", "Bash(bun x:*)", "Bash(uv run:*)", "Bash(poetry run:*)", "Bash(docker run:*)",
+		"Bash(docker exec:*)", "Bash(kubectl exec:*)", "Bash(/usr/bin/git config:*)",
 	} {
 		if err := ValidateClaudeAllowRule(rule); err == nil {
 			t.Fatalf("%s should be rejected", rule)

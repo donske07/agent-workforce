@@ -344,3 +344,105 @@ func TestResolveTargetIgnoresCorruptManifest(t *testing.T) {
 		t.Fatalf("corrupt manifest was used: %s %s", target.rt.Name(), target.config)
 	}
 }
+
+func TestClaudeDeleteKeepsSameNamedUserAgent(t *testing.T) {
+	home := useTempHome(t)
+	t.Setenv(agentruntime.EnvRuntime, "")
+	config := filepath.Join(home, ".claude")
+	if err := runInstall(t, claudeOptions(config)); err != nil {
+		t.Fatal(err)
+	}
+	// An Agent Workforce custom agent exists, but the file in the Claude Code
+	// agents folder is the user's own agent with the same name.
+	writeTestFile(t, customAgentPath("my-helper"), "---\nid: my-helper\ntitle: My Helper\ndescription: ours\ntools:\n  - read\n---\nours\n")
+	userAgent := filepath.Join(config, "agents", "my-helper.md")
+	writeTestFile(t, userAgent, "---\nname: my-helper\ndescription: mine\n---\nmine\n")
+
+	cmd := agentsDeleteCommand(&CommonOptions{})
+	cmd.SetArgs([]string{"my-helper", "--yes"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "refusing to delete "+userAgent) {
+		t.Fatalf("expected refusal, got %v", err)
+	}
+	if readFile(t, userAgent) != "---\nname: my-helper\ndescription: mine\n---\nmine\n" {
+		t.Fatal("delete removed or changed the user's agent")
+	}
+	if !exists(customAgentPath("my-helper")) {
+		t.Fatal("a refused delete must keep the custom agent source")
+	}
+}
+
+func TestClaudeDeleteRemovesSyncedCustomAgent(t *testing.T) {
+	home := useTempHome(t)
+	t.Setenv(agentruntime.EnvRuntime, "")
+	config := filepath.Join(home, ".claude")
+	if err := runInstall(t, claudeOptions(config)); err != nil {
+		t.Fatal(err)
+	}
+	target := claudeTarget(config)
+	writeTestFile(t, customAgentPath("my-helper"), "---\nid: my-helper\ntitle: My Helper\ndescription: ours\ntools:\n  - read\n---\nours\n")
+	if _, err := syncAgents(target, false); err != nil {
+		t.Fatal(err)
+	}
+	cmd := agentsDeleteCommand(&CommonOptions{})
+	cmd.SetArgs([]string{"my-helper", "--yes"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if exists(target.activeAgentPath("my-helper")) || exists(customAgentPath("my-helper")) {
+		t.Fatal("delete left the custom agent behind")
+	}
+}
+
+func TestResolveTargetPrecedence(t *testing.T) {
+	home := useTempHome(t)
+	t.Setenv(agentruntime.EnvRuntime, "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("FORGE_CONFIG", "")
+	manifestConfig := filepath.Join(home, "manifest-claude")
+	if err := runInstall(t, claudeOptions(manifestConfig)); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(opts CommonOptions) installTarget {
+		t.Helper()
+		target, err := resolveTarget(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+
+	// Runtime: --runtime, then AGENT_WORKFORCE_RUNTIME, then the manifest.
+	if got := resolve(CommonOptions{}); got.rt.Name() != agentruntime.ClaudeName {
+		t.Fatalf("manifest runtime ignored: %s", got.rt.Name())
+	}
+	t.Setenv(agentruntime.EnvRuntime, agentruntime.ForgeName)
+	if got := resolve(CommonOptions{}); got.rt.Name() != agentruntime.ForgeName {
+		t.Fatalf("%s should beat the manifest: %s", agentruntime.EnvRuntime, got.rt.Name())
+	}
+	if got := resolve(CommonOptions{Runtime: agentruntime.ClaudeName}); got.rt.Name() != agentruntime.ClaudeName {
+		t.Fatalf("--runtime should beat %s: %s", agentruntime.EnvRuntime, got.rt.Name())
+	}
+	t.Setenv(agentruntime.EnvRuntime, "")
+
+	// Config: --runtime-config, then CLAUDE_CONFIG_DIR, then the manifest, then the default.
+	if got := resolve(CommonOptions{}); got.config != manifestConfig {
+		t.Fatalf("manifest config ignored: %s", got.config)
+	}
+	envConfig := filepath.Join(home, "env-claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", envConfig)
+	if got := resolve(CommonOptions{}); got.config != envConfig {
+		t.Fatalf("CLAUDE_CONFIG_DIR should beat the manifest: %s", got.config)
+	}
+	flagConfig := filepath.Join(home, "flag-claude")
+	if got := resolve(CommonOptions{RuntimeConfig: flagConfig}); got.config != flagConfig {
+		t.Fatalf("--runtime-config should beat CLAUDE_CONFIG_DIR: %s", got.config)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	// The manifest's config folder belongs to its runtime only.
+	if got := resolve(CommonOptions{Runtime: agentruntime.ForgeName}); got.config == manifestConfig {
+		t.Fatal("forge must not use the claude install's config folder")
+	}
+}

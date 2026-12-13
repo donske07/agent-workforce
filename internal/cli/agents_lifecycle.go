@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 )
 
 func agentsActivateCommand(opts *CommonOptions, activate bool) *cobra.Command {
@@ -78,6 +80,9 @@ func agentsDeleteCommand(opts *CommonOptions) *cobra.Command {
 			// The runtime's agents directory also holds the user's own agents;
 			// only delete agents Agent Workforce manages.
 			return fmt.Errorf("%s is not an Agent Workforce custom agent", id)
+		}
+		if err := checkCustomAgentRemovable(t, id); err != nil {
+			return err
 		}
 		removed := []string{}
 		errs := []string{}
@@ -199,4 +204,25 @@ func agentsManageCommand(opts *CommonOptions) *cobra.Command {
 		return err
 	}}
 	return cmd
+}
+
+// checkCustomAgentRemovable applies the write guard before 'agents delete'
+// removes a custom agent's file from a shared config directory: the file must
+// be recorded in the manifest or match what Agent Workforce renders for it.
+// Otherwise it is the user's own agent with the same name.
+func checkCustomAgentRemovable(t installTarget, id string) error {
+	guard := guardFor(t)
+	if guard == nil {
+		return nil
+	}
+	var content []byte
+	if source, err := os.ReadFile(customAgentPath(id)); err == nil {
+		// If the source no longer renders, only a manifest-owned file passes.
+		content, _ = agentruntime.RenderCustomAgent(t.rt, source)
+	}
+	path := t.activeAgentPath(id)
+	if err := guard.check(path, content); err != nil {
+		return fmt.Errorf("refusing to delete %s: Agent Workforce did not write it, or it changed since. Move it or delete it yourself", path)
+	}
+	return nil
 }
