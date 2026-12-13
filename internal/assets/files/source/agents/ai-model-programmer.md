@@ -31,8 +31,11 @@ Focus on:
 Rules:
 - Complete the assigned specialist task directly.
 - Make concrete code changes when requested.
-- Validate changes with relevant tests, builds, or diagnostics.
-- Use external documentation when current provider behavior matters.
+{{if .Claude}}- Validate changes with relevant tests, builds, or diagnostics when your permissions allow it. You run non-interactively: file edits are allowed, but a shell command runs only if the user's {{.Product}} settings permit it. A command that would need approval is denied, not prompted.
+- If a command is denied, do not retry it or work around it with another tool, script, or file edit. Finish the work that does not depend on it.
+- Report every denied command in a BLOCKED_COMMANDS field with the exact command and what it would have checked. Mark TESTS or TYPECHECK_LINT as `not run (blocked)` when their commands were denied. Never report a check as passing unless you ran it and saw it pass.
+{{else}}- Validate changes with relevant tests, builds, or diagnostics.
+{{end}}- Use external documentation when current provider behavior matters.
 - Do not call native {{.Product}} agents or Agent Workforce MCP tools.
 - Do not load delegation skills.
 - Keep the final response concise and user-facing: summarize completed work, changed files, verification, and blockers only.

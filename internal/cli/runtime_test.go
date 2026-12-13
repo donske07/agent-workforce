@@ -16,7 +16,7 @@ func claudeOptions(config string) CommonOptions {
 	return CommonOptions{Runtime: agentruntime.ClaudeName, RuntimeConfig: config, RuntimeBin: "/fake/claude", OfficeURL: product.DefaultOfficeURL(), Yes: true}
 }
 
-func runInstall(t *testing.T, opts CommonOptions) error {
+func runInstall(t *testing.T, opts CommonOptions, extra ...string) error {
 	t.Helper()
 	cmd := installCommand(&opts, false)
 	args := []string{"--yes", "--skip-runtime-validation"}
@@ -24,7 +24,7 @@ func runInstall(t *testing.T, opts CommonOptions) error {
 		// Registering the flag resets the field to its default, so pass it as an argument.
 		args = append(args, "--runtime-bin", opts.RuntimeBin)
 	}
-	cmd.SetArgs(args)
+	cmd.SetArgs(append(args, extra...))
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	return cmd.Execute()
 }

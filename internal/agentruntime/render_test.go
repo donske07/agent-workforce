@@ -112,10 +112,16 @@ func TestClaudeRenderingOfCoordinator(t *testing.T) {
 		"`mcp__agent-workforce-mcp-frontend-programmer__agent_workforce_frontend_programmer`",
 		"Never use native Claude Code subagent delegation",
 		"so Claude Code yields the turn properly",
+		"a shell command (build, test, install, formatter) runs only if the user's Claude Code settings permit it",
+		"When a specialist result includes BLOCKED_COMMANDS or BLOCKED_BY_PERMISSIONS",
+		"Never report a build, test, or install as done or passing unless a specialist result says it ran and passed",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("Claude coordinator missing %q", want)
 		}
+	}
+	if strings.Contains(got, "have tools to write code, edit files, run commands") {
+		t.Fatal("Claude coordinator must not promise that specialists can run any command")
 	}
 }
 
@@ -134,6 +140,19 @@ func TestClaudeRenderingOfSpecialistsAndSkill(t *testing.T) {
 			t.Fatalf("%s frontmatter:\n%s", agent.ID, got[:200])
 		}
 		assertNoForgeLeak(t, agent.ID, got)
+		for _, want := range []string{
+			"when your permissions allow it",
+			"do not retry it or work around it",
+			"BLOCKED_COMMANDS",
+			"`not run (blocked)`",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s missing permission guidance %q", agent.ID, want)
+			}
+		}
+		if strings.Contains(got, "- Validate changes with relevant tests, builds, or diagnostics.\n") {
+			t.Fatalf("%s still asks for unconditional validation", agent.ID)
+		}
 	}
 	source, err := assets.Files.ReadFile(sourceSkillPath)
 	if err != nil {
@@ -144,6 +163,9 @@ func TestClaudeRenderingOfSpecialistsAndSkill(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoForgeLeak(t, "skill", string(skill))
+	if !strings.Contains(string(skill), "only when the user's Claude Code settings permit those commands") {
+		t.Fatal("Claude skill must make specialist validation conditional on permissions")
+	}
 	if !strings.HasPrefix(string(skill), "---\nname: delegate-to-workforce-experts\ndescription: Use when a default Claude Code agent") {
 		t.Fatalf("unexpected skill frontmatter:\n%s", string(skill)[:200])
 	}

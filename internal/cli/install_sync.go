@@ -24,11 +24,21 @@ func installAssets(t installTarget, opts CommonOptions) (*Manifest, error) {
 			return nil, fmt.Errorf("Agent Workforce is installed for %s; run 'agent-workforce uninstall' before installing for %s", installed, t.rt.Name())
 		}
 	}
+	allow, err := specialistAllowList(t, opts)
+	if err != nil {
+		return nil, err
+	}
+	opts.SpecialistAllow = allow
 	cleanup, err := cleanupLegacy(t, opts.DryRun)
 	if err != nil {
 		return nil, err
 	}
 	guard := guardFor(t)
+	// Check skills before any agent is written, so a refusal leaves nothing
+	// behind; syncAgentFiles checks every agent before writing the first one.
+	if err := checkSkills(t, guard); err != nil {
+		return nil, err
+	}
 	if _, err := syncAgentFiles(t, opts.DryRun, guard); err != nil {
 		return nil, err
 	}
@@ -37,7 +47,7 @@ func installAssets(t installTarget, opts CommonOptions) (*Manifest, error) {
 			return nil, err
 		}
 	}
-	manifest := &Manifest{SchemaVersion: 1, Package: PackageName, Version: product.Version, InstalledAt: now(), UpdatedAt: now(), Runtime: t.rt.Name(), LegacyCleanup: cleanup}
+	manifest := &Manifest{SchemaVersion: 1, Package: PackageName, Version: product.Version, InstalledAt: now(), UpdatedAt: now(), Runtime: t.rt.Name(), LegacyCleanup: cleanup, SpecialistAllowedTools: allow}
 	manifest.Paths = map[string]any{"configDir": t.config, "agentsDir": t.agentsDir(), "skillsDir": t.skillsDir(), "disabledAgentsDir": t.disabledDir()}
 	if t.rt.Name() == agentruntime.ForgeName {
 		manifest.Forge = map[string]any{"configDir": t.config, "agentsDir": t.agentsDir(), "skillsDir": t.skillsDir()}
@@ -142,10 +152,94 @@ func recordSyncedAgents(t installTarget, actions []map[string]any) error {
 	return saveManifest(manifest)
 }
 
-func syncAgentFiles(t installTarget, dryRun bool, guard writeGuard) ([]map[string]any, error) {
+// specialistAllowList returns the validated specialist allowlist for an
+// install: the --specialist-allow values when the flag was given, otherwise
+// the list already in the manifest.
+func specialistAllowList(t installTarget, opts CommonOptions) ([]string, error) {
+	var rules []string
+	if opts.SpecialistAllowSet {
+		for _, rule := range opts.SpecialistAllow {
+			if rule = strings.TrimSpace(rule); rule != "" {
+				rules = append(rules, rule)
+			}
+		}
+	} else if manifest, err := loadManifest(); err == nil && manifestRuntime(manifest) == t.rt.Name() {
+		rules = manifest.SpecialistAllowedTools
+	}
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	if t.rt.Name() != agentruntime.ClaudeName {
+		return nil, fmt.Errorf("--specialist-allow only applies to the claude runtime")
+	}
+	for _, rule := range rules {
+		if err := agentruntime.ValidateClaudeAllowRule(rule); err != nil {
+			return nil, err
+		}
+	}
+	return rules, nil
+}
+
+type agentFile struct {
+	id      string
+	content []byte
+	active  bool
+}
+
+// plannedAgentFiles renders every bundled and custom agent for the target.
+func plannedAgentFiles(t installTarget) ([]agentFile, error) {
 	state, err := loadAgentState()
 	if err != nil {
 		return nil, err
+	}
+	isActive := func(id string) bool {
+		active, ok := state[id]
+		return !ok || active
+	}
+	files := []agentFile{}
+	seen := map[string]bool{}
+	for _, id := range bundledAgents {
+		content, err := bundledAgentContent(t, id)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, agentFile{id: id, content: content, active: isActive(id)})
+		seen[id] = true
+	}
+	customs, err := filepath.Glob(filepath.Join(customAgentsDir(), "*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, path := range customs {
+		id := strings.TrimSuffix(filepath.Base(path), ".md")
+		if isLegacy(id) || seen[id] {
+			continue
+		}
+		source, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		content, err := agentruntime.RenderCustomAgent(t.rt, source)
+		if err != nil {
+			return nil, fmt.Errorf("custom agent %s: %w", path, err)
+		}
+		files = append(files, agentFile{id: id, content: content, active: isActive(id)})
+	}
+	return files, nil
+}
+
+func syncAgentFiles(t installTarget, dryRun bool, guard writeGuard) ([]map[string]any, error) {
+	files, err := plannedAgentFiles(t)
+	if err != nil {
+		return nil, err
+	}
+	// Writing and removing an active file both touch the runtime's config
+	// directory, which may hold the user's own files. Check them all first so
+	// a refusal writes nothing.
+	for _, file := range files {
+		if err := guard.check(t.activeAgentPath(file.id), file.content); err != nil {
+			return nil, err
+		}
 	}
 	if !dryRun {
 		if err := os.MkdirAll(t.agentsDir(), 0o755); err != nil {
@@ -156,45 +250,8 @@ func syncAgentFiles(t installTarget, dryRun bool, guard writeGuard) ([]map[strin
 		}
 	}
 	actions := []map[string]any{}
-	seen := map[string]bool{}
-	for _, id := range bundledAgents {
-		active, ok := state[id]
-		if !ok {
-			active = true
-		}
-		content, err := bundledAgentContent(t, id)
-		if err != nil {
-			return actions, err
-		}
-		action, err := syncOne(id, content, t.activeAgentPath(id), t.disabledAgentPath(id), active, dryRun, guard)
-		if err != nil {
-			return actions, err
-		}
-		actions = append(actions, action)
-		seen[id] = true
-	}
-	customs, err := filepath.Glob(filepath.Join(customAgentsDir(), "*.md"))
-	if err != nil {
-		return actions, err
-	}
-	for _, path := range customs {
-		id := strings.TrimSuffix(filepath.Base(path), ".md")
-		if isLegacy(id) || seen[id] {
-			continue
-		}
-		active, ok := state[id]
-		if !ok {
-			active = true
-		}
-		source, err := os.ReadFile(path)
-		if err != nil {
-			return actions, err
-		}
-		content, err := agentruntime.RenderCustomAgent(t.rt, source)
-		if err != nil {
-			return actions, fmt.Errorf("custom agent %s: %w", path, err)
-		}
-		action, err := syncOne(id, content, t.activeAgentPath(id), t.disabledAgentPath(id), active, dryRun, guard)
+	for _, file := range files {
+		action, err := syncOne(file.id, file.content, t.activeAgentPath(file.id), t.disabledAgentPath(file.id), file.active, dryRun)
 		if err != nil {
 			return actions, err
 		}
@@ -203,13 +260,8 @@ func syncAgentFiles(t installTarget, dryRun bool, guard writeGuard) ([]map[strin
 	return actions, nil
 }
 
-func syncOne(id string, content []byte, activePath, disabledPath string, active, dryRun bool, guard writeGuard) (map[string]any, error) {
+func syncOne(id string, content []byte, activePath, disabledPath string, active, dryRun bool) (map[string]any, error) {
 	action := map[string]any{"id": id, "active": active}
-	// Both writing and removing the active file touch the runtime's config
-	// directory, which may hold the user's own files.
-	if err := guard.check(activePath, content); err != nil {
-		return action, err
-	}
 	if active {
 		action["path"] = activePath
 		if !dryRun {
@@ -238,6 +290,20 @@ func syncOne(id string, content []byte, activePath, disabledPath string, active,
 		}
 	}
 	return action, nil
+}
+
+// checkSkills applies the write guard to every bundled skill file.
+func checkSkills(t installTarget, guard writeGuard) error {
+	for _, skill := range bundledSkills {
+		content, err := bundledSkillContent(t, skill)
+		if err != nil {
+			return err
+		}
+		if err := guard.check(filepath.Join(t.skillsDir(), skill, "SKILL.md"), content); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func installSkills(t installTarget, guard writeGuard) error {

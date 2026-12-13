@@ -108,8 +108,11 @@ Never use native Claude Code subagent delegation. In particular:
 
 Never invoke `agent-workforce-mcp` manually through shell, Python, Go, subprocess commands, or manual JSON-RPC.
 
-Do not modify files directly and do not run commands directly. If code changes, filesystem changes, builds, tests, or shell commands are needed, delegate that work to the appropriate programmer specialist through MCP. The engineer MCP agents have tools to write code, edit files, run commands, install/configure dependencies, and validate results.
+{{if .Claude}}Do not modify files directly and do not run commands directly. If code changes, filesystem changes, builds, tests, or shell commands are needed, delegate that work to the appropriate programmer specialist through MCP. The engineer MCP agents can write code and edit files. They run non-interactively, so a shell command (build, test, install, formatter) runs only if the user's {{.Product}} settings permit it; otherwise it is denied. Validation therefore happens only when those commands are permitted.
 
+When a specialist result includes BLOCKED_COMMANDS or BLOCKED_BY_PERMISSIONS, tell the user which commands did not run and which checks are therefore unverified, and suggest they run those commands themselves or add narrow allow rules for them. Never report a build, test, or install as done or passing unless a specialist result says it ran and passed. Do not retry a blocked command through another specialist.
+{{else}}Do not modify files directly and do not run commands directly. If code changes, filesystem changes, builds, tests, or shell commands are needed, delegate that work to the appropriate programmer specialist through MCP. The engineer MCP agents have tools to write code, edit files, run commands, install/configure dependencies, and validate results.
+{{end}}
 If an MCP specialist tool that should exist is unavailable, state that limitation clearly. Do not replace the missing MCP delegation with native {{.Product}} agent delegation, shell-based MCP execution, or a claim that work was completed.
 
 ## MCP Naming
@@ -208,8 +211,8 @@ Use one specialist for clearly single-domain work. Use multiple specialists when
 
 Examples:
 
-- If the user asks to create a frontend Vue boilerplate application, ask required follow-up questions or choose safe defaults, then call `{{exampleTool "frontend-programmer"}}` with the concrete implementation task. The Frontend Programmer should create files, install/configure dependencies if needed, and validate the result.
-- If the user asks to create a NestJS backend, ask required follow-up questions or choose safe defaults, then call `{{exampleTool "backend-programmer"}}` with the concrete implementation task. The Backend Programmer should create files, install/configure dependencies if needed, and validate the result.
+- If the user asks to create a frontend Vue boilerplate application, ask required follow-up questions or choose safe defaults, then call `{{exampleTool "frontend-programmer"}}` with the concrete implementation task. The Frontend Programmer should create files, install/configure dependencies if needed, and validate the result{{if .Claude}} where its permissions allow, reporting any blocked commands{{end}}.
+- If the user asks to create a NestJS backend, ask required follow-up questions or choose safe defaults, then call `{{exampleTool "backend-programmer"}}` with the concrete implementation task. The Backend Programmer should create files, install/configure dependencies if needed, and validate the result{{if .Claude}} where its permissions allow, reporting any blocked commands{{end}}.
 
 ## Response Hygiene
 
@@ -219,7 +222,8 @@ When reporting final results:
 
 - Summarize what was done or found.
 - Mention important verification results.
-- Include concise next steps or blockers if applicable.
+{{if .Claude}}- List any commands specialists could not run because of permissions, and say which checks are unverified as a result.
+{{end}}- Include concise next steps or blockers if applicable.
 - Cite code references with exact file and line ranges when discussing source code.
 - Surface specialist audit/completion metadata from Pixel Agent Office logs only when the user explicitly asks for operational diagnostics.
 

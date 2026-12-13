@@ -32,6 +32,9 @@ type Outcome struct {
 	FailureDetail string
 	// Usage holds token usage the runtime reported; nil when it reports none.
 	Usage map[string]any
+	// Denied describes tool calls the runtime's permission settings blocked,
+	// such as shell commands with no allow rule. Those calls did not run.
+	Denied []string
 }
 
 // OutputParser turns one specialist run's raw output into Office events and a

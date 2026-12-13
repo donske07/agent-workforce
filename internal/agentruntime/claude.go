@@ -2,8 +2,10 @@ package agentruntime
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -15,11 +17,20 @@ const ClaudeName = "claude"
 
 // EnvClaudePermissionMode sets the --permission-mode specialists run with.
 // Specialists run non-interactively, so anything that would prompt is denied.
+// Only the modes in claudePermissionModes are accepted; bypass modes are not.
 const EnvClaudePermissionMode = "AGENT_WORKFORCE_CLAUDE_PERMISSION_MODE"
 
+// EnvClaudeAllowedTools holds the user's specialist allowlist: narrow
+// Bash(...) rules, one per line, passed to specialists as --allowedTools.
+// install --specialist-allow writes it into the generated MCP config.
+const EnvClaudeAllowedTools = "AGENT_WORKFORCE_CLAUDE_ALLOWED_TOOLS"
+
+var claudePermissionModes = []string{"default", "acceptEdits", "plan", "dontAsk"}
+
 // DefaultClaudePermissionMode lets specialists edit files without prompting.
-// Shell commands still need a matching allow rule in the user's Claude Code
-// settings; everything else that would prompt is denied.
+// Shell commands still need permission from the user's Claude Code settings,
+// such as an allow rule; anything else that would prompt is denied. The result
+// event lists denied calls, and the parser reports them in Outcome.Denied.
 const DefaultClaudePermissionMode = "acceptEdits"
 
 var claudeToolCapabilities = map[string]string{
@@ -142,19 +153,127 @@ func claudeHasAllowedTools(args []string) bool {
 	return claudeHasFlag(args, "--allowedTools", "--allowed-tools")
 }
 
+// SpecialistArgs never passes an invalid permission mode or allow rule: the
+// MCP server calls CheckSpecialistConfig first and refuses to run on errors,
+// and here anything invalid falls back to the safe default.
 func (claudeRuntime) SpecialistArgs(agentID, prompt string) []string {
-	mode := os.Getenv(EnvClaudePermissionMode)
-	if mode == "" {
+	mode, err := ClaudePermissionMode()
+	if err != nil {
 		mode = DefaultClaudePermissionMode
 	}
-	return []string{
+	args := []string{
 		"--agent", agentID,
 		"--output-format", "stream-json",
 		"--verbose",
 		"--permission-mode", mode,
 		"--no-session-persistence",
-		"-p", prompt,
 	}
+	if rules, err := ClaudeAllowedTools(); err == nil && len(rules) > 0 {
+		// One value per rule; -p ends the variadic list. Rules always start
+		// with "Bash(", so none can be read as a flag.
+		args = append(append(args, "--allowedTools"), rules...)
+	}
+	return append(args, "-p", prompt)
+}
+
+// CheckSpecialistConfig reports an invalid permission mode or allow rule in
+// the environment the MCP server runs specialists with.
+func (claudeRuntime) CheckSpecialistConfig() error {
+	if _, err := ClaudePermissionMode(); err != nil {
+		return err
+	}
+	_, err := ClaudeAllowedTools()
+	return err
+}
+
+// ClaudePermissionMode returns the specialist permission mode from
+// AGENT_WORKFORCE_CLAUDE_PERMISSION_MODE, or the default.
+func ClaudePermissionMode() (string, error) {
+	mode := strings.TrimSpace(os.Getenv(EnvClaudePermissionMode))
+	if mode == "" {
+		return DefaultClaudePermissionMode, nil
+	}
+	for _, allowed := range claudePermissionModes {
+		if mode == allowed {
+			return mode, nil
+		}
+	}
+	return "", fmt.Errorf("%s=%q is not allowed; use one of %s", EnvClaudePermissionMode, mode, strings.Join(claudePermissionModes, ", "))
+}
+
+// ClaudeAllowedTools returns the validated specialist allowlist from
+// AGENT_WORKFORCE_CLAUDE_ALLOWED_TOOLS. Any invalid rule is an error.
+func ClaudeAllowedTools() ([]string, error) {
+	var rules []string
+	for _, line := range strings.Split(os.Getenv(EnvClaudeAllowedTools), "\n") {
+		rule := strings.TrimSpace(line)
+		if rule == "" {
+			continue
+		}
+		if err := ValidateClaudeAllowRule(rule); err != nil {
+			return nil, fmt.Errorf("%s: %w", EnvClaudeAllowedTools, err)
+		}
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+var claudeAllowRuleRegexp = regexp.MustCompile(`^Bash\(([^()]*?)(:\*)?\)$`)
+
+// claudeUnsafeRuleChars could chain, redirect, substitute or quote commands,
+// or widen a rule beyond its prefix.
+const claudeUnsafeRuleChars = "*?;&|<>$`'\"\\,!{}[]\n\r\t"
+
+// claudeWrapperCommands run whatever follows them, so a rule for them would
+// allow any command.
+var claudeWrapperCommands = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true, "csh": true, "tcsh": true,
+	"env": true, "sudo": true, "doas": true, "su": true, "xargs": true, "eval": true, "exec": true,
+	"nohup": true, "command": true, "builtin": true, "time": true, "timeout": true, "nice": true,
+	"watch": true, "script": true, "find": true, "parallel": true,
+}
+
+// claudeInterpreters run code given on the command line, so a rule must name
+// what they run, not just the interpreter or its inline-code flag.
+var claudeInterpreters = map[string]bool{
+	"python": true, "python3": true, "node": true, "deno": true, "bun": true, "perl": true,
+	"ruby": true, "php": true, "lua": true, "osascript": true, "pwsh": true, "powershell": true,
+}
+
+var claudeInlineCodeFlags = map[string]bool{"-c": true, "-e": true, "-E": true, "--eval": true, "--command": true, "-p": true, "--print": true}
+
+// ValidateClaudeAllowRule accepts only narrow shell rules: Bash(<prefix>) for
+// one exact command or Bash(<prefix>:*) for a command prefix. It rejects bare
+// Bash, wildcards, shell metacharacters, and commands that run other commands.
+func ValidateClaudeAllowRule(rule string) error {
+	invalid := func(reason string) error {
+		return fmt.Errorf("allow rule %q rejected: %s", rule, reason)
+	}
+	match := claudeAllowRuleRegexp.FindStringSubmatch(rule)
+	if match == nil {
+		return invalid("use Bash(<command>) or Bash(<command prefix>:*), for example Bash(go test:*)")
+	}
+	prefix := match[1]
+	if strings.ContainsAny(prefix, claudeUnsafeRuleChars) {
+		return invalid("the command may not contain wildcards, quotes, or shell characters")
+	}
+	words := strings.Fields(prefix)
+	if len(words) == 0 || strings.Join(words, " ") != prefix {
+		return invalid("name a command, with single spaces and no leading or trailing space")
+	}
+	program := strings.ToLower(filepath.Base(words[0]))
+	if strings.HasPrefix(program, "-") {
+		return invalid("the rule must start with a command, not a flag")
+	}
+	if claudeWrapperCommands[program] {
+		return invalid(program + " runs other commands, so it would allow anything")
+	}
+	if claudeInterpreters[strings.TrimRight(program, "0123456789.")] {
+		if len(words) < 2 || claudeInlineCodeFlags[words[1]] {
+			return invalid(program + " runs arbitrary code; name the module or script, for example Bash(python3 -m pytest:*)")
+		}
+	}
+	return nil
 }
 
 func (claudeRuntime) NewOutputParser() OutputParser {
@@ -177,6 +296,14 @@ type claudeEvent struct {
 	Errors       json.RawMessage `json:"errors"`
 	Usage        map[string]any  `json:"usage"`
 	TotalCostUSD *float64        `json:"total_cost_usd"`
+	// PermissionDenials lists tool calls the permission settings denied.
+	// Claude Code still reports subtype "success" for such a run.
+	PermissionDenials []claudeDenial `json:"permission_denials"`
+}
+
+type claudeDenial struct {
+	ToolName  string         `json:"tool_name"`
+	ToolInput map[string]any `json:"tool_input"`
 }
 
 type claudeContent struct {
@@ -319,7 +446,41 @@ func (p *claudeParser) Finish(stdout, stderr string) Outcome {
 		outcome.FailureDetail = claudeFailureDetail(*result)
 	}
 	outcome.Usage = claudeUsage(*result)
+	outcome.Denied = claudeDenied(result.PermissionDenials)
 	return outcome
+}
+
+// maxDeniedEntries bounds how many denied calls are reported back.
+const maxDeniedEntries = 20
+
+// claudeDenied describes each denied tool call once, in order: the command for
+// Bash, otherwise the tool name and its main argument.
+func claudeDenied(denials []claudeDenial) []string {
+	var described []string
+	seen := map[string]bool{}
+	for _, denial := range denials {
+		text := denial.ToolName
+		if command, ok := denial.ToolInput["command"].(string); ok && strings.TrimSpace(command) != "" {
+			text += ": " + strings.Join(strings.Fields(command), " ")
+		} else {
+			for _, key := range []string{"file_path", "path", "pattern", "url"} {
+				if value, ok := denial.ToolInput[key].(string); ok && strings.TrimSpace(value) != "" {
+					text += ": " + value
+					break
+				}
+			}
+		}
+		text = RemoveControlChars(TruncateText(text, 300))
+		if text == "" || seen[text] {
+			continue
+		}
+		seen[text] = true
+		described = append(described, text)
+		if len(described) == maxDeniedEntries {
+			break
+		}
+	}
+	return described
 }
 
 func claudeFailureDetail(result claudeEvent) string {

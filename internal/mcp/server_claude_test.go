@@ -118,6 +118,26 @@ func TestClaudeRuntimeRunsSpecialistAndReturnsFinalAnswer(t *testing.T) {
 	}
 }
 
+func TestClaudeRuntimeReportsDeniedCommands(t *testing.T) {
+	final := finalAnswerStartMarker + "\nSTATUS: completed\nSUMMARY:\nAdded the test.\n" + finalAnswerEndMarker
+	fakeClaude(t, []string{
+		jsonLine(t, map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": final,
+			"permission_denials": []any{map[string]any{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": map[string]any{"command": "go test ./..."}}}}),
+	}, 0)
+	state := &serverState{
+		notifyOffice:    func(agentID, state, title, officeURL string) bool { return false },
+		postOfficeEvent: func(event map[string]any, officeURL string) bool { return true },
+		runSpecialist:   defaultRunner,
+	}
+	result := state.handleToolCall(callParams{Name: product.AgentToolName("qa-programmer"), Arguments: map[string]any{"task": "add a test"}})
+	want := "STATUS: completed\nSUMMARY:\nAdded the test.\n\n" +
+		"BLOCKED_BY_PERMISSIONS (these tool calls were denied and did not run; any result that depends on them is unverified):\n" +
+		"- Bash: go test ./..."
+	if got := resultText(t, result, false); got != want {
+		t.Fatalf("unexpected result:\n%s", got)
+	}
+}
+
 func TestClaudeRuntimeReportsErrorResultEvenWhenExitZero(t *testing.T) {
 	fakeClaude(t, []string{
 		jsonLine(t, map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []string{"permission denied for Bash"}}),
@@ -149,5 +169,29 @@ func TestUnknownRuntimeFailsTheToolCall(t *testing.T) {
 	result := state.handleToolCall(callParams{Name: product.AgentToolName("qa-programmer"), Arguments: map[string]any{"task": "x"}})
 	if text := resultText(t, result, true); !strings.Contains(text, `unknown runtime "vim"`) {
 		t.Fatalf("unexpected failure text:\n%s", text)
+	}
+}
+
+func TestClaudeRuntimeRefusesInvalidPermissionSettings(t *testing.T) {
+	for name, env := range map[string][2]string{
+		"bypass mode": {agentruntime.EnvClaudePermissionMode, "bypassPermissions"},
+		"broad rule":  {agentruntime.EnvClaudeAllowedTools, "Bash(*)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, logPath := fakeClaude(t, []string{`{"type":"result","subtype":"success","result":"ran"}`}, 0)
+			t.Setenv(env[0], env[1])
+			state := &serverState{
+				notifyOffice:    func(agentID, state, title, officeURL string) bool { return false },
+				postOfficeEvent: func(event map[string]any, officeURL string) bool { return true },
+				runSpecialist:   defaultRunner,
+			}
+			result := state.handleToolCall(callParams{Name: product.AgentToolName("qa-programmer"), Arguments: map[string]any{"task": "run tests"}})
+			if text := resultText(t, result, true); !strings.Contains(text, env[0]) {
+				t.Fatalf("failure should name %s:\n%s", env[0], text)
+			}
+			if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+				t.Fatal("claude must not run with invalid permission settings")
+			}
+		})
 	}
 }

@@ -151,6 +151,26 @@ func TestClaudeParserReportsErrorResults(t *testing.T) {
 	}
 }
 
+func TestClaudeParserReportsPermissionDenials(t *testing.T) {
+	// Claude Code reports subtype "success" even when it denied tool calls.
+	stdout := `{"type":"result","subtype":"success","is_error":false,"result":"done","permission_denials":[` +
+		`{"tool_name":"Bash","tool_use_id":"a","tool_input":{"command":"go   test ./...","description":"Run tests"}},` +
+		`{"tool_name":"Bash","tool_use_id":"b","tool_input":{"command":"go test ./..."}},` +
+		`{"tool_name":"WebFetch","tool_use_id":"c","tool_input":{"url":"https://example.com"}},` +
+		`{"tool_name":"Bash","tool_use_id":"d","tool_input":{"command":"echo \u001b[31mred"}}]}` + "\n"
+	outcome := Claude().NewOutputParser().Finish(stdout, "")
+	if outcome.Failed {
+		t.Fatalf("denials alone must not fail the run: %#v", outcome)
+	}
+	want := []string{"Bash: go test ./...", "WebFetch: https://example.com", "Bash: echo [31mred"}
+	if !reflect.DeepEqual(outcome.Denied, want) {
+		t.Fatalf("denied:\ngot  %#v\nwant %#v", outcome.Denied, want)
+	}
+	if got := Claude().NewOutputParser().Finish(claudeStream, "").Denied; got != nil {
+		t.Fatalf("expected no denials, got %#v", got)
+	}
+}
+
 func TestClaudeParserFallsBackWithoutResultEvent(t *testing.T) {
 	stdout := `{"type":"assistant","message":{"content":[{"type":"text","text":"partial answer"}]}}` + "\nnot json\n"
 	outcome := Claude().NewOutputParser().Finish(stdout, "")

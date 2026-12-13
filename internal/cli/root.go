@@ -61,6 +61,11 @@ type CommonOptions struct {
 	JSON                  bool
 	RemoveState           bool
 	OfficeURL             string
+	// SpecialistAllow is install's --specialist-allow list; SpecialistAllowSet
+	// records whether the flag was given, so a reinstall without it keeps the
+	// list in the manifest.
+	SpecialistAllow    []string
+	SpecialistAllowSet bool
 }
 
 type Manifest struct {
@@ -78,6 +83,8 @@ type Manifest struct {
 	Agents        []ManifestRecord `json:"agents"`
 	Skills        []ManifestRecord `json:"skills"`
 	LegacyCleanup []map[string]any `json:"legacyCleanup,omitempty"`
+	// SpecialistAllowedTools is the Claude Code specialist allowlist.
+	SpecialistAllowedTools []string `json:"specialistAllowedTools,omitempty"`
 }
 
 type ManifestRecord struct {

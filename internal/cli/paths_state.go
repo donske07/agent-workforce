@@ -39,6 +39,9 @@ func writeMCPConfig(t installTarget, opts CommonOptions) (string, error) {
 				env["AGENT_WORKFORCE_FORGE_BIN"] = bin
 			}
 		}
+		if len(opts.SpecialistAllow) > 0 {
+			env[agentruntime.EnvClaudeAllowedTools] = strings.Join(opts.SpecialistAllow, "\n")
+		}
 		servers[product.AgentMCPServerName(agent.ID)] = map[string]any{
 			"command": MCPCommand,
 			"args":    []string{"--agent", agent.ID},

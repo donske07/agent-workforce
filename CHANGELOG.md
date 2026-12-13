@@ -13,6 +13,8 @@ The project follows Keep a Changelog and intends to use Semantic Versioning afte
 - `--runtime`, `--runtime-config`, `--runtime-bin` and `--skip-runtime-validation` flags, and the `AGENT_WORKFORCE_RUNTIME` environment variable. The `--forge-*` flags still work for ForgeCode.
 - Reported token usage and cost in Office run events for Claude Code specialist runs.
 - `agent-workforce new -p` with Claude Code pre-approves the specialist MCP servers, so headless runs can delegate.
+- Under Claude Code, specialist prompts make validation conditional on the user's command permissions. Commands that Claude Code denies are listed in the specialist result as `BLOCKED_BY_PERMISSIONS`, so the coordinator can tell the user what did not run.
+- `install --specialist-allow` for Claude Code: narrow `Bash(...)` rules that specialists may run, passed as `--allowedTools`. Broad rules are rejected.
 - `agent-workforce new -p` with Claude Code shows specialist progress and formats the final answer when output goes to a terminal. Use `--raw` for unchanged output.
 - Coordinator-driven ForgeCode sessions and MCP specialist tools.
 - Local Pixel Agent Office for workforce state and Forge output.
@@ -24,4 +26,5 @@ The project follows Keep a Changelog and intends to use Semantic Versioning afte
 - Restrict Pixel Agent Office to loopback hosts and same-origin browser requests.
 - Bound Office request bodies and MCP stdio messages.
 - Validate agent identifiers and manifest paths before deletion.
-- For runtimes whose config directory also holds the user's own agents (Claude Code), refuse to replace files Agent Workforce did not write, and skip legacy-name cleanup there.
+- For runtimes whose config directory also holds the user's own agents (Claude Code), refuse to replace files Agent Workforce did not write (checked before anything is written, so a refused install leaves no files behind), and skip legacy-name cleanup there.
+- `AGENT_WORKFORCE_CLAUDE_PERMISSION_MODE` accepts only `default`, `acceptEdits`, `plan` and `dontAsk`. Specialists refuse to run with any other value, including bypass modes.

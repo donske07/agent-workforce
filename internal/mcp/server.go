@@ -328,6 +328,11 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 	if err != nil {
 		return specialistFailureResult(agent, task, err.Error(), "Set "+agentruntime.EnvRuntime+" in the generated MCP config to a supported runtime and retry.")
 	}
+	if checker, ok := rt.(agentruntime.SpecialistConfigChecker); ok {
+		if err := checker.CheckSpecialistConfig(); err != nil {
+			return specialistFailureResult(agent, task, err.Error(), "Fix the specialist permission settings in the generated MCP config (rerun 'agent-workforce install') and retry.")
+		}
+	}
 	prompt := buildSpecialistPrompt(task, context, expectedOutput)
 	officeURL := os.Getenv("AGENT_WORKFORCE_OFFICE_URL")
 	notified := s.notify(agent.ID, product.OfficeStateThinking, agent.Title, officeURL)
@@ -411,7 +416,7 @@ func (s *serverState) handleToolCall(params callParams) map[string]any {
 	if notified {
 		s.notifyIdleAfterDelay(agent.ID, agent.Title, officeURL)
 	}
-	output := extractFinalAnswer(outcome.Transcript)
+	output := withDeniedCalls(extractFinalAnswer(outcome.Transcript), outcome.Denied)
 	if success {
 		return specialistSuccessResult(output)
 	}
@@ -547,6 +552,26 @@ func int64FromAny(value any) (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// withDeniedCalls appends the tool calls the runtime's permissions blocked, so
+// the coordinator learns about them even if the specialist's answer omits them.
+func withDeniedCalls(output string, denied []string) string {
+	if len(denied) == 0 {
+		return output
+	}
+	var out strings.Builder
+	out.WriteString(strings.TrimSpace(output))
+	if out.Len() > 0 {
+		out.WriteString("\n\n")
+	}
+	out.WriteString("BLOCKED_BY_PERMISSIONS (these tool calls were denied and did not run; any result that depends on them is unverified):\n")
+	for _, call := range denied {
+		out.WriteString("- ")
+		out.WriteString(call)
+		out.WriteString("\n")
+	}
+	return strings.TrimSpace(out.String())
 }
 
 func specialistSuccessResult(output string) map[string]any {

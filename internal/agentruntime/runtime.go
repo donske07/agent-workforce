@@ -77,6 +77,13 @@ type Runtime interface {
 	NewOutputParser() OutputParser
 }
 
+// SpecialistConfigChecker is implemented by runtimes whose specialist
+// settings come from the environment and can be invalid. The MCP server
+// refuses to run a specialist while the check fails.
+type SpecialistConfigChecker interface {
+	CheckSpecialistConfig() error
+}
+
 var registry = map[string]Runtime{
 	ForgeName:  Forge(),
 	ClaudeName: Claude(),
@@ -162,6 +169,9 @@ func SpecialistDisplayCommand(rt Runtime, agentID, prompt string) string {
 	for _, arg := range rt.SpecialistArgs(agentID, prompt) {
 		if arg == prompt || arg == "-p" {
 			continue
+		}
+		if strings.ContainsAny(arg, " ()*") {
+			arg = quote(arg)
 		}
 		parts = append(parts, arg)
 	}
