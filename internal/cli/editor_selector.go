@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,19 +10,20 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/donske07/agent-workforce/internal/assets"
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 )
 
-func editAgent(config, id string) error {
-	editor, err := resolveForgeEditor(config)
+func editAgent(t installTarget, id string) error {
+	editor, err := resolveEditor(t)
 	if err != nil {
 		return err
 	}
-	var path string
+	path := customAgentPath(id)
 	if isBundled(id) {
-		path = customAgentPath(id)
 		if _, err := os.Stat(path); os.IsNotExist(err) {
-			content, err := fs.ReadFile(assets.Files, "files/forge/agents/"+id+".md")
+			// Start the override from the agent as the runtime sees it, so the
+			// user edits plain frontmatter rather than template syntax.
+			content, err := bundledAgentContent(t, id)
 			if err != nil {
 				return err
 			}
@@ -34,11 +34,8 @@ func editAgent(config, id string) error {
 				return err
 			}
 		}
-	} else {
-		path = customAgentPath(id)
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("custom agent not found: %s", id)
-		}
+	} else if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("custom agent not found: %s", id)
 	}
 	fmt.Println("Opening editor:", editor)
 	fmt.Println("Agent file:", path)
@@ -48,8 +45,22 @@ func editAgent(config, id string) error {
 	if errs := validateAgentFile(id, path); len(errs) > 0 {
 		return errors.New(strings.Join(errs, "\n"))
 	}
-	_, err = syncAgents(config, false)
+	_, err = syncAgents(t, false)
 	return err
+}
+
+// resolveEditor finds the editor for agent files: Forge's configured editor
+// for the forge runtime, otherwise $VISUAL or $EDITOR.
+func resolveEditor(t installTarget) (string, error) {
+	if t.rt.Name() == agentruntime.ForgeName {
+		return resolveForgeEditor(t.config)
+	}
+	for _, key := range []string{"VISUAL", "EDITOR"} {
+		if v := os.Getenv(key); v != "" {
+			return v, nil
+		}
+	}
+	return "", errors.New("no editor found; set $VISUAL or $EDITOR")
 }
 
 func resolveForgeEditor(config string) (string, error) {

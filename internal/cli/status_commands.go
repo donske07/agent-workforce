@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/office"
 	"github.com/donske07/agent-workforce/internal/product"
 )
@@ -30,6 +31,7 @@ func statusCommand(opts *CommonOptions) *cobra.Command {
 				return nil
 			}
 			fmt.Println("Agent Workforce installed")
+			fmt.Println("Runtime:", manifestRuntime(manifest))
 			fmt.Println("Version:", manifest.Version)
 			fmt.Println("Agents:", len(manifest.Agents))
 			fmt.Println("Skills:", len(manifest.Skills))
@@ -46,12 +48,24 @@ func doctorCommand(opts *CommonOptions) *cobra.Command {
 		Use:   "doctor",
 		Short: "Run installation diagnostics.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			config := forgeConfigDir(local.ForgeConfig)
+			t, err := resolveTarget(local)
+			if err != nil {
+				return err
+			}
 			checks := []map[string]any{}
-			checks = append(checks, check("forge config directory", exists(config), config))
-			_, forgeErr := resolveForgeBin(local.ForgeBin)
-			checks = append(checks, check("forge binary", forgeErr == nil || local.SkipForgeValidation, errText(forgeErr)))
-			inv, invErr := inventory(config)
+			checks = append(checks, check(t.rt.Name()+" config directory", exists(t.config), t.config))
+			bin, binErr := resolveRuntimeBin(t, local)
+			binDetail := bin
+			if binErr != nil {
+				binDetail = binErr.Error()
+			}
+			checks = append(checks, check(t.rt.Name()+" binary", binErr == nil || local.SkipRuntimeValidation, binDetail))
+			if t.rt.Name() == agentruntime.ClaudeName {
+				// Claude Code sessions load the specialists only through the
+				// --mcp-config that 'agent-workforce new' passes.
+				checks = append(checks, check("mcp config", exists(mcpConfigPath()), mcpConfigPath()))
+			}
+			inv, invErr := inventory(t)
 			agentInventoryOK := invErr == nil && len(inv) >= len(bundledAgents)
 			agentInventoryDetail := fmt.Sprintf("%d agents", len(inv))
 			if invErr != nil {
@@ -78,8 +92,7 @@ func doctorCommand(opts *CommonOptions) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&local.ForgeBin, "forge-bin", "", "Forge binary path.")
-	cmd.Flags().BoolVar(&local.SkipForgeValidation, "skip-forge-validation", false, "Skip Forge binary validation.")
+	addRuntimeBinFlags(cmd, &local)
 	cmd.Flags().BoolVar(&local.JSON, "json", false, "Print JSON output.")
 	return cmd
 }

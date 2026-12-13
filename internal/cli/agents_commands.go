@@ -25,8 +25,11 @@ Bundled agents can be activated/deactivated but cannot be deleted. Custom agents
 
 func agentsListCommand(opts *CommonOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "list", Short: "List available agents across bundled/custom/installed layers.", RunE: func(cmd *cobra.Command, args []string) error {
-		config := forgeConfigDir(opts.ForgeConfig)
-		agents, err := inventory(config)
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		agents, err := inventory(t)
 		if err != nil {
 			return err
 		}
@@ -52,8 +55,12 @@ func agentsListCommand(opts *CommonOptions) *cobra.Command {
 }
 
 func agentsSyncCommand(opts *CommonOptions) *cobra.Command {
-	cmd := &cobra.Command{Use: "sync", Short: "Sync active agent set into global Forge runtime location.", RunE: func(cmd *cobra.Command, args []string) error {
-		actions, err := syncAgents(forgeConfigDir(opts.ForgeConfig), opts.DryRun)
+	cmd := &cobra.Command{Use: "sync", Short: "Sync the active agent set into the runtime's agents directory.", RunE: func(cmd *cobra.Command, args []string) error {
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		actions, err := syncAgents(t, opts.DryRun)
 		if err != nil {
 			return err
 		}
@@ -70,7 +77,11 @@ func agentsSyncCommand(opts *CommonOptions) *cobra.Command {
 
 func agentsValidateCommand(opts *CommonOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "validate [agent-id]", Short: "Validate one or all agent files.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		agents, err := inventory(forgeConfigDir(opts.ForgeConfig))
+		t, err := resolveTarget(*opts)
+		if err != nil {
+			return err
+		}
+		agents, err := inventory(t)
 		if err != nil {
 			return err
 		}

@@ -14,7 +14,7 @@ func TestWriteAndRemoveMCPConfig(t *testing.T) {
 	home := useTempHome(t)
 	opts := CommonOptions{OfficeURL: "http://127.0.0.1:9999", ForgeBin: "/custom/forge"}
 
-	path, err := writeMCPConfig(opts)
+	path, err := writeMCPConfig(forgeTarget(filepath.Join(home, "forge")), opts)
 	if err != nil {
 		t.Fatal(err)
 	}

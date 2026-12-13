@@ -14,7 +14,7 @@ func uninstallCommand(opts *CommonOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "uninstall",
 		Short: "Remove package-owned Agent Workforce installation artifacts.",
-		Long:  "Remove files tracked in the install manifest. Unrelated Forge files are never removed.",
+		Long:  "Remove files tracked in the install manifest. Unrelated runtime files are never removed.",
 		Example: strings.TrimSpace(`agent-workforce uninstall
 agent-workforce uninstall --yes --remove-state`),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -39,7 +39,13 @@ agent-workforce uninstall --yes --remove-state`),
 					return nil
 				}
 			}
-			removed, errs := removeManifestFiles(manifest, forgeConfigDir(local.ForgeConfig))
+			// Uninstall what the manifest recorded, whatever runtime is selected now.
+			local.Runtime = manifestRuntime(manifest)
+			t, err := resolveTarget(local)
+			if err != nil {
+				return err
+			}
+			removed, errs := removeManifestFiles(manifest, t)
 			if !local.SkipMCPRemove {
 				mcpPath := mcpConfigPath()
 				if exists(mcpPath) {
@@ -50,7 +56,7 @@ agent-workforce uninstall --yes --remove-state`),
 					}
 				}
 			}
-			if cleanupActions, err := cleanupLegacy(agentDir(forgeConfigDir(local.ForgeConfig)), skillDir(forgeConfigDir(local.ForgeConfig)), false); err != nil {
+			if cleanupActions, err := cleanupLegacy(t, false); err != nil {
 				errs = append(errs, err.Error())
 			} else {
 				for _, action := range cleanupActions {

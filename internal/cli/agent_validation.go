@@ -6,9 +6,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/donske07/agent-workforce/internal/agentruntime"
 	"github.com/donske07/agent-workforce/internal/assets"
 )
 
+// validateAgentFile checks an agent file in the neutral, Forge or Claude Code
+// format. Files with an "id" key (neutral and Forge) also need a title.
 func validateAgentFile(expectedID, path string) []string {
 	var data []byte
 	var err error
@@ -20,28 +23,27 @@ func validateAgentFile(expectedID, path string) []string {
 	if err != nil {
 		return []string{fmt.Sprintf("%s: %v", path, err)}
 	}
-	fields := parseFrontmatter(string(data))
-	tools := parseFrontmatterList(string(data), "tools")
+	spec, err := agentruntime.ParseAgent(data)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: %v", path, err)}
+	}
 	errs := []string{}
-	id := fields["id"]
-	if id == "" {
+	if spec.ID == "" {
 		errs = append(errs, path+": missing id")
-	} else if id != expectedID {
+	} else if spec.ID != expectedID {
 		errs = append(errs, path+": frontmatter id does not match expected id")
 	}
-	if fields["title"] == "" {
+	if parseFrontmatter(string(data))["id"] != "" && spec.Title == "" {
 		errs = append(errs, path+": missing title")
 	}
-	if fields["description"] == "" {
+	if spec.Description == "" {
 		errs = append(errs, path+": missing description")
 	}
-	if len(tools) == 0 {
+	if len(spec.Tools) == 0 {
 		errs = append(errs, path+": missing tools")
 	}
-	for _, tool := range tools {
-		if !isSupportedAgentTool(tool) {
-			errs = append(errs, fmt.Sprintf("%s: unsupported tool %q", path, tool))
-		}
+	for _, tool := range spec.UnknownTools() {
+		errs = append(errs, fmt.Sprintf("%s: unsupported tool %q", path, tool))
 	}
 	return errs
 }
@@ -61,49 +63,4 @@ func parseFrontmatter(content string) map[string]string {
 		}
 	}
 	return fields
-}
-
-func parseFrontmatterList(content, key string) []string {
-	lines := strings.Split(content, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return nil
-	}
-	items := []string{}
-	inList := false
-	for _, line := range lines[1:] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "---" {
-			break
-		}
-		if inList {
-			if value, ok := strings.CutPrefix(line, "  - "); ok {
-				item := strings.TrimSpace(value)
-				if item != "" {
-					items = append(items, item)
-				}
-				continue
-			}
-			if trimmed == "" {
-				continue
-			}
-			if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
-				inList = false
-			}
-		}
-		if trimmed == key+":" {
-			inList = true
-		}
-	}
-	return items
-}
-
-func isSupportedAgentTool(tool string) bool {
-	tool = strings.TrimSpace(tool)
-	if supportedAgentTools[tool] {
-		return true
-	}
-	if strings.HasPrefix(tool, "agent_workforce_") {
-		return true
-	}
-	return strings.HasPrefix(tool, "mcp_agent_workforce_") && strings.Contains(tool, "_tool_agent_workforce_")
 }
